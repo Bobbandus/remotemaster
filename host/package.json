@@ -1,7 +1,7 @@
 {
   "name": "remotemaster-host",
   "productName": "RemoteMaster",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "RemoteMaster värd: delar skärmen och tar emot styrning",
   "author": "Bobbandus",

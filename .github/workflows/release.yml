@@ -1,10 +1,11 @@
 name: Release värdappen
 
-# Bygger RemoteMaster.exe när du pushar en tagg, t.ex.:
-#   git tag v0.1.0 && git push origin v0.1.0
+# Bygger värdappen vid en ny version på main eller en versionstagg.
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    paths: ['host/package.json']
 
 permissions:
   contents: write
@@ -17,18 +18,35 @@ jobs:
         working-directory: host
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: host/package-lock.json
-      - name: Sätt version från taggen
+      - name: Välj version
+        id: version
         shell: bash
-        run: npm version --no-git-tag-version "${GITHUB_REF_NAME#v}" --allow-same-version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+            npm version --no-git-tag-version "${tag#v}" --allow-same-version
+          else
+            tag="v$(node -p "require('./package.json').version")"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then exit 0; fi
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
       - run: npm ci
+        if: steps.version.outputs.tag != ''
       - run: npm run dist
+        if: steps.version.outputs.tag != ''
       - uses: softprops/action-gh-release@v2
+        if: steps.version.outputs.tag != ''
         with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          fail_on_unmatched_files: true
           # latest.yml + blockmap behövs för auto-uppdateringen
           files: |
             host/dist/RemoteMaster-Setup-*.exe
