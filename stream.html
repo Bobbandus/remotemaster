@@ -406,7 +406,27 @@
   video.addEventListener('wheel', (e) => {
     if (!canControl()) return;
     e.preventDefault();
-    // Ett scrollhjul ger hela steg om 120. Styrplattan samlar upp pixlar till steg.
+    if (S.mouse === 'desk') {
+      // Windows tar emot hjulsteg om 120, även i mindre delar från precisionshjul.
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 120 : 1.2;
+      const legacyY = e.wheelDeltaY ?? (e.deltaX ? 0 : e.wheelDelta);
+      wheelAcc += legacyY || -e.deltaY * unit;
+      hwheelAcc += -e.wheelDeltaX || e.deltaX * unit;
+      let y = Math.trunc(wheelAcc), x = Math.trunc(hwheelAcc);
+      wheelAcc -= y; hwheelAcc -= x;
+      if (!x && !y) return;
+      absPending = null;
+      send(['a', ...contentPoint(e)]);
+      // Värden begränsar varje meddelande till tio steg per axel.
+      while (x || y) {
+        const dy = Math.max(-1200, Math.min(1200, y));
+        const dx = Math.max(-1200, Math.min(1200, x));
+        if (!send(['w', dy, dx])) break;
+        y -= dy; x -= dx;
+      }
+      return;
+    }
+    // Spelläge samlar styrplattans scroll till hela steg för exempelvis hotbaren.
     if (e.wheelDeltaY && e.wheelDeltaY % 120 === 0 && !e.wheelDeltaX) { send(['w', e.wheelDeltaY, 0]); return; }
     const mult = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
     const step = S.pad === 'pad' ? 38 : 100;
