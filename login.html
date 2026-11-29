@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RemoteMaster · Testare</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/base.css">
+<style>
+  body { min-height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 28px 32px; }
+  header a { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; font-size: 15px; font-weight: 500; }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0 16px 80px; }
+  form { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 20px; }
+  h1 { margin: 0 0 4px; font-size: 30px; font-weight: 700; letter-spacing: -0.02em; }
+  p.sub { margin: 0 0 8px; color: var(--muted); font-size: 15px; }
+  label { display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--faint); }
+  input {
+    height: 48px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--text); font-size: 16px;
+  }
+  input:focus { border-color: #4A4A52; outline: none; }
+  button {
+    height: 50px; border: 0; border-radius: 10px; background: var(--accent); color: var(--bg);
+    font-size: 16px; font-weight: 700; cursor: pointer; margin-top: 4px;
+  }
+  button[disabled] { opacity: 0.6; cursor: default; }
+  .err { min-height: 20px; margin: 0; font-size: 14px; color: var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <a href="/"><img src="/assets/logo.svg" width="28" height="28" alt="">RemoteMaster</a>
+</header>
+<main>
+  <form id="f" novalidate>
+    <div>
+      <h1>Testare</h1>
+      <p class="sub">Logga in med kontot du fått.</p>
+    </div>
+    <label>Användarnamn
+      <input id="user" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+    </label>
+    <label>Lösenord
+      <input id="pass" name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button id="go" type="submit">Logga in</button>
+    <p class="err" id="err" role="alert"></p>
+  </form>
+</main>
+<script>
+  fetch('/api/me').then((r) => { if (r.ok) location.replace('/app'); });
+  const f = document.getElementById('f'), go = document.getElementById('go'), err = document.getElementById('err');
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    go.disabled = true; go.textContent = 'Kontrollerar…';
+    try {
+      const r = await fetch('/api/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: f.user.value.trim(), pass: f.pass.value })
+      });
+      if (r.ok) return location.replace('/app');
+      err.textContent = r.status === 401 ? 'Fel användarnamn eller lösenord.' : 'Något gick fel på servern.';
+    } catch { err.textContent = 'Ingen anslutning.'; }
+    go.disabled = false; go.textContent = 'Logga in';
+    f.pass.select();
+  });
+</script>
+</body>
+</html>

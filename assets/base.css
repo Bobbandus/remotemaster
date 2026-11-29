@@ -1,0 +1,31 @@
+@font-face { font-family: "Latent"; src: url("/assets/fonts/Latent-Light.woff2") format("woff2"); font-weight: 300; font-display: swap; }
+@font-face { font-family: "Latent"; src: url("/assets/fonts/Latent-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Latent"; src: url("/assets/fonts/Latent-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Latent"; src: url("/assets/fonts/Latent-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
+:root {
+  --bg: #0C0C0E;
+  --surface: #131316;
+  --line: #26262B;
+  --text: #F2F2F4;
+  --muted: #A3A3AC;
+  --faint: #8E8E97;
+  --accent: #FF6B2C;
+  --ok: #7EE29A;
+  --err: #FF8A80;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Latent", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--muted); }
+a:hover { color: var(--text); }
+button, input { font: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.logo { display: block; }
