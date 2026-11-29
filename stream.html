@@ -10,8 +10,11 @@
 <style>
   html, body { overflow: hidden; background: #000; }
   video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; outline: none; }
+  body.desk video { inset: 52px 0 0; height: calc(100% - 52px); }
   body.locked video { cursor: none; }
   .hud { position: fixed; top: 14px; right: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; z-index: 3; }
+  .toolbar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .hud [hidden] { display: none; }
   .pill {
     height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid #2E2E34; background: rgba(12,12,14,0.82);
     color: var(--text); font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 12px; cursor: pointer;
@@ -19,8 +22,9 @@
   }
   .dot { width: 7px; height: 7px; border-radius: 99px; background: var(--faint); display: inline-block; margin-right: 6px; }
   .dot.good { background: var(--ok); } .dot.mid { background: #F2C14E; } .dot.bad { background: var(--err); }
+  .pill:disabled, .btn:disabled { opacity: .55; cursor: default; }
   .panel {
-    width: 320px; padding: 18px; border-radius: 12px; border: 1px solid #2E2E34; background: #0C0C0E;
+    width: min(320px, calc(100vw - 28px)); max-height: calc(100vh - 76px); overflow-y: auto; padding: 18px; border-radius: 12px; border: 1px solid #2E2E34; background: #0C0C0E;
     display: flex; flex-direction: column; gap: 16px;
   }
   .panel[hidden] { display: none; }
@@ -29,10 +33,12 @@
   .stats div { display: flex; flex-direction: column; gap: 2px; }
   .stats span:first-child { color: var(--faint); }
   .stats span:last-child { font-size: 16px; font-variant-numeric: tabular-nums; }
+  .opt small { color: var(--faint); }
   .opt { display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--muted); }
   .seg { display: flex; gap: 4px; padding: 3px; border-radius: 9px; background: #16161A; }
   .seg button { flex: 1; height: 36px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; cursor: pointer; }
   .seg button[aria-pressed="true"] { background: #F2F2F4; color: var(--bg); }
+  .opt select { font: inherit; color: var(--text); background: #16161A; border: 1px solid #2E2E34; border-radius: 8px; padding: 7px 10px; }
   input[type=range] { width: 100%; accent-color: var(--accent); }
   .row { display: flex; gap: 8px; }
   .btn { flex: 1; height: 42px; border-radius: 8px; border: 1px solid #2E2E34; background: transparent; color: var(--text); font-size: 14px; cursor: pointer; }
@@ -46,18 +52,21 @@
   .gate p { margin: 0; max-width: 46ch; color: var(--muted); font-size: 15px; line-height: 1.5; }
   .gate .big { height: 52px; padding: 0 28px; border-radius: 10px; border: 0; background: var(--accent); color: var(--bg); font-size: 17px; font-weight: 700; cursor: pointer; }
   .gate a { font-size: 14px; }
-  .hint { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 3; height: 34px; padding: 0 12px; border-radius: 8px; background: rgba(12,12,14,0.82); border: 1px solid #2E2E34; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); transition: opacity .4s; }
-  .hint.fade { opacity: 0; pointer-events: none; }
-  kbd { font-family: inherit; padding: 1px 6px; border-radius: 5px; border: 1px solid #3A3A40; color: var(--text); }
+  .control-status { margin: 0; font-size: 13px; color: var(--muted); }
 </style>
 </head>
 <body>
-<video id="v" autoplay playsinline></video>
+<video id="v" autoplay muted playsinline tabindex="-1"></video>
 
 <div class="hud">
-  <button class="pill" id="pill" type="button" aria-expanded="false" aria-controls="panel">
-    <span><span class="dot" id="dot"></span><span id="rtt">– ms</span></span><span id="fps">– fps</span><span id="mbps" style="color: var(--muted)">– Mbit/s</span>
-  </button>
+  <div class="toolbar">
+    <button class="pill" id="controlBtn" type="button" hidden>Ta kontroll</button>
+    <button class="pill" id="deskFallback" type="button" hidden>Använd skrivbordsläge</button>
+    <button class="pill" id="pill" title="Meny" aria-label="Meny och statistik" type="button" aria-expanded="false" aria-controls="panel">
+      <span>Meny</span><span><span class="dot" id="dot"></span><span id="rtt">– ms</span></span><span id="fps">– fps</span><span id="mbps" style="color: var(--muted)">– Mbit/s</span>
+    </button>
+  </div>
+  <p class="control-status" id="controlStatus" role="status" hidden></p>
   <div class="panel" id="panel" hidden>
     <h2 id="hostName">Ansluter…</h2>
     <div class="stats">
@@ -80,6 +89,15 @@
         <button type="button" data-v="pad">Trackpad</button>
       </div>
     </div>
+    <label class="opt">Håll ned för högerklick
+      <select id="rightClick">
+        <option value="KeyV">V</option>
+        <option value="KeyB">B</option>
+        <option value="KeyN">N</option>
+        <option value="KeyX">X</option>
+        <option value="">Av</option>
+      </select>
+    </label>
     <label class="opt">Känslighet <span id="sensV"></span>
       <input type="range" id="sens" min="0.2" max="4" step="0.05">
     </label>
@@ -89,6 +107,11 @@
         <button type="button" data-v="20000">Mellan</button>
         <button type="button" data-v="45000">Hög</button>
       </div>
+      <small>Hög prioriterar skärpa. Värdappen sätter maxbitrate.</small>
+    </div>
+    <div class="row">
+      <button class="btn" id="startMenuBtn" type="button" disabled>Öppna Start</button>
+      <button class="btn" id="escBtn" type="button" disabled>Skicka Esc</button>
     </div>
     <div class="row">
       <button class="btn" id="fsBtn" type="button">Helskärm</button>
@@ -103,8 +126,6 @@
   <button class="big" id="gBtn" type="button" hidden>Starta</button>
   <a href="/app">Tillbaka till enheter</a>
 </div>
-
-<div class="hint" id="hint"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>M</kbd> meny · håll <kbd>Esc</kbd> för att lämna helskärm</div>
 
 <script src="/assets/rm-crypto.js"></script>
 <script src="/assets/rm-web.js"></script>
@@ -131,13 +152,23 @@
   }
 
   // ---- Inställningar (sparas per webbläsare) ----
-  const S = Object.assign({ mouse: 'game', pad: 'pad', sens: 1, rate: 20000 },
+  const S = Object.assign({ mouse: 'desk', pad: 'pad', sens: 1, rate: 20000, rightClick: 'KeyV' },
     (() => { try { return JSON.parse(localStorage.getItem('rm.stream')) || {}; } catch { return {}; } })());
+  if (!['game', 'desk'].includes(S.mouse)) S.mouse = 'desk';
+  if (!['mouse', 'pad'].includes(S.pad)) S.pad = 'pad';
+  if (!Number.isFinite(S.sens) || S.sens < 0.2 || S.sens > 4) S.sens = 1;
+  if (![8000, 20000, 45000].includes(S.rate)) S.rate = 20000;
+  const rightClickKeys = [...$('rightClick').options].map((option) => option.value);
+  if (!rightClickKeys.includes(S.rightClick)) S.rightClick = 'KeyV';
+  document.body.classList.toggle('desk', S.mouse === 'desk');
   const saveS = () => { try { localStorage.setItem('rm.stream', JSON.stringify(S)); } catch {} };
 
-  let pc, ctl, mv, statsTimer, connected = false;
+  let pc, ctl, mv, statsTimer, connectTimer;
+  let ready = false, retry = false, stopped = false, wasReady = false;
+  let cumulativeMotion = false;
 
-  function gate(title, text, btn) {
+  function gate(title, text, btn, canRetry = false) {
+    retry = canRetry;
     $('gate').hidden = false;
     $('gTitle').textContent = title;
     $('gText').textContent = text;
@@ -151,8 +182,48 @@
     p.addEventListener('icegatheringstatechange', () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
   });
 
+  function closeConnection() {
+    stopped = true;
+    pauseControl();
+    ready = false;
+    clearInterval(statsTimer);
+    clearTimeout(connectTimer);
+    pc?.close();
+    video.srcObject = null;
+    paintControl();
+  }
+
+  function connectionFailed(title, text) {
+    if (stopped) return;
+    closeConnection();
+    gate(title, text, 'Försök igen', true);
+  }
+
+  function syncConnection() {
+    if (stopped) return;
+    const state = pc.connectionState;
+    if (state === 'failed' || state === 'closed') {
+      connectionFailed('Anslutningen bröts', 'Försök ansluta igen.');
+      return;
+    }
+    const next = state === 'connected' && ctl.readyState === 'open' && video.videoWidth > 0;
+    if (next === ready) return;
+    ready = next;
+    if (ready) {
+      send(['q', S.rate]);
+      clearTimeout(connectTimer);
+      gate(wasReady ? 'Återansluten' : 'Ansluten', 'Klicka för att börja styra.', 'Ta kontroll');
+      wasReady = true;
+    } else {
+      pauseControl();
+      gate('Tappade kontakten', 'Försöker återansluta…', 'Försök igen', true);
+    }
+    paintControl();
+  }
+
   async function connect(me) {
     dev = await resolveDevice(me);
+    if (stopped) return;
     if (!dev) return gate('Okänd dator', 'Datorn finns inte på ditt konto och är inte parad i den här webbläsaren.', null);
     if (dev.error) return gate('Logga in igen', dev.error, null);
     $('hostName').textContent = dev.hostName;
@@ -164,6 +235,7 @@
       const sid = RMCrypto.randHex(16);
       const hostInbox = 'h:' + hostId, myInbox = 's:' + sid;
       const ICE = await RM.iceServers();
+      if (stopped) return;
 
       pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
       const vt = pc.addTransceiver('video', { direction: 'recvonly' });
@@ -175,62 +247,95 @@
       pc.addTransceiver('audio', { direction: 'recvonly' });
       ctl = pc.createDataChannel('ctl');
       mv = pc.createDataChannel('mv', { ordered: false, maxRetransmits: 0 });
-      ctl.onopen = () => send(['q', S.rate]);
+      ctl.onopen = () => { send(['q', S.rate]); syncConnection(); };
+      ctl.onclose = () => connectionFailed('Styrningen bröts', 'Försök ansluta igen.');
+      video.addEventListener('loadedmetadata', syncConnection);
       const ms = new MediaStream();
       pc.ontrack = (e) => {
         try { e.receiver.jitterBufferTarget = 0; } catch {}
         try { e.receiver.playoutDelayHint = 0; } catch {}
         ms.addTrack(e.track);
-        video.srcObject = ms;
+        if (video.srcObject !== ms) video.srcObject = ms;
       };
-      pc.onconnectionstatechange = () => {
-        const st = pc.connectionState;
-        if (st === 'connected') { connected = true; gate('Ansluten', 'Klicka för att börja styra. Musen låses i spelläge.', 'Starta'); }
-        if (st === 'failed') gate('Anslutningen bröts', 'Nätverket blockerar troligen direktanslutning. Prova ett annat nät.', 'Försök igen');
-        if (st === 'disconnected' && connected) gate('Tappade kontakten', 'Försöker återansluta…', 'Försök igen');
-      };
+      pc.onconnectionstatechange = syncConnection;
 
       await pc.setLocalDescription(await pc.createOffer());
       await waitIce(pc, 2500);
+      if (stopped) return;
       const sealed = await RMCrypto.seal(k, { t: 'offer', sid, sdp: pc.localDescription.sdp, from: RM.browserName() }, hostInbox);
       await RM.post(hostInbox, JSON.stringify({ d: dev.deviceId, c: sealed }));
 
       const hit = await RM.waitFor([myInbox], 30000);
-      if (!hit) return gate('Datorn svarar inte', 'Är RemoteMaster igång på datorn och uppkopplad?', 'Försök igen');
+      if (stopped) return;
+      if (!hit) return connectionFailed('Datorn svarar inte', 'Är RemoteMaster igång på datorn och uppkopplad?');
       const m = await RMCrypto.open(k, hit.msg, myInbox);
-      if (m.t === 'deny') return gate('Nekad', 'Datorn känner inte igen den här webbläsaren. Para om den.', null);
+      if (m.t === 'deny') {
+        closeConnection();
+        return gate('Nekad', 'Datorn känner inte igen den här webbläsaren. Para om den.', null);
+      }
       if (m.t !== 'answer') throw new Error('Oväntat svar');
+      cumulativeMotion = m.motion === 1;
+      gate('Hittar vägen till ' + dev.hostName, 'Datorn svarade. Kopplar ihop er…', null);
       await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
-      gate('Hittar vägen till ' + dev.hostName, 'Datorn svarade. Kopplar ihop er direkt…', null);
+      if (stopped) return;
       const relay = ICE.some((s) => [].concat(s.urls).some((u) => String(u).startsWith('turn')));
-      setTimeout(() => {
-        if (!connected && pc.connectionState !== 'connected') {
-          gate('Hittar ingen väg till datorn', relay
-            ? 'Inte ens via relä. Kontrollera att datorn har internet och försök igen.'
-            : 'Nätet (t.ex. mobilens hotspot eller skolans wifi) blockerar direktanslutning, och servern har inget relä inställt än.', 'Försök igen');
-        }
+      if (!ready) connectTimer = setTimeout(() => {
+        const networkReady = pc.connectionState === 'connected';
+        connectionFailed(networkReady ? 'Ingen bild eller styrning' : 'Hittar ingen väg till datorn', networkReady
+          ? 'Datorn anslöt men strömmen blev inte klar. Försök igen.'
+          : relay ? 'Kontrollera att datorn har internet och försök igen.'
+            : 'Nätet kan blockera direktanslutning. Servern har inget relä inställt.');
       }, 15000);
-      statsTimer = setInterval(stats, 1000);
+      statsTimer = setInterval(() => stats().catch(() => {}), 1000);
     } catch (e) {
-      gate('Något gick fel', e.message || String(e), 'Försök igen');
+      connectionFailed('Något gick fel', e.message || String(e));
     }
   }
 
   // ---- Input ----
-  const send = (a) => { if (ctl && ctl.readyState === 'open') ctl.send(JSON.stringify(a)); };
+  const heldKeys = new Set(), heldButtons = new Map();
+  let rightClickHeld = false;
+  let controlling = false, lockPending = false, lockFailed = false, lockTimer;
   let ax = 0, ay = 0, raf = 0, absPending = null;
-  function flush() {
-    raf = 0;
-    if (ax || ay) {
-      const dx = Math.round(ax), dy = Math.round(ay);
-      ax -= dx; ay -= dy;
-      if ((dx || dy) && mv && mv.readyState === 'open') mv.send(JSON.stringify(['m', dx, dy]));
-    }
-    if (absPending) { if (mv && mv.readyState === 'open') mv.send(JSON.stringify(['a', absPending[0], absPending[1]])); absPending = null; }
-  }
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(flush); };
+  let wheelAcc = 0, hwheelAcc = 0;
+  let motionEpoch = 0, motionSeq = 0, motionX = 0, motionY = 0;
+  let motionTimer, resendTimer, lastMotionSent = -Infinity;
+  let trackpadSpeed = 0, lastTrackpadEvent = -Infinity;
   const locked = () => document.pointerLockElement === video;
+  const canControl = () => ready && controlling && (S.mouse === 'desk' || locked());
+  const inHud = (e) => e.target.closest?.('.hud');
+  function sendPacket(channel, a) {
+    if (channel?.readyState !== 'open') return false;
+    try { channel.send(JSON.stringify(a)); return true; } catch { return false; }
+  }
+  const send = (a) => sendPacket(ctl, a);
 
+  function flushDesktop() {
+    raf = 0;
+    if (canControl() && absPending && mv?.bufferedAmount < 16384) sendPacket(mv, ['a', ...absPending]);
+    absPending = null;
+  }
+
+  function flushMotion() {
+    motionTimer = undefined;
+    if (!canControl()) return;
+    const dx = Math.round(ax), dy = Math.round(ay);
+    if (!dx && !dy) return;
+    ax -= dx; ay -= dy;
+    lastMotionSent = performance.now();
+    if (!cumulativeMotion) {
+      if (mv?.bufferedAmount < 16384) sendPacket(mv, ['m', dx, dy]);
+      return;
+    }
+    motionX += dx; motionY += dy;
+    const packet = ['m2', motionEpoch, ++motionSeq, motionX, motionY];
+    if (mv?.bufferedAmount < 16384) sendPacket(mv, packet);
+    // Skicka slutpositionen igen om sista rörelsepaketet tappades.
+    clearTimeout(resendTimer);
+    resendTimer = setTimeout(() => {
+      if (canControl() && mv?.bufferedAmount < 16384) sendPacket(mv, packet);
+    }, 30);
+  }
   function contentPoint(e) {
     const r = video.getBoundingClientRect();
     const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
@@ -242,95 +347,180 @@
   }
 
   video.addEventListener('mousemove', (e) => {
-    if (!connected || !$('gate').hidden) return;
-    if (locked()) {
-      let dx = e.movementX, dy = e.movementY;
+    if (!canControl()) return;
+    if (S.mouse === 'game') {
+      const dx = e.movementX, dy = e.movementY;
       let gain = S.sens;
+      const now = performance.now();
       if (S.pad === 'pad') {
-        // Trackpad: precision vid små rörelser, snabbt vid svep.
-        const v = Math.hypot(dx, dy);
-        gain *= 0.6 + Math.min(v / 14, 1.8);
+        const elapsed = now - lastTrackpadEvent;
+        const speed = Math.hypot(dx, dy) * 8 / Math.max(4, Math.min(24, elapsed > 40 ? 8 : elapsed));
+        trackpadSpeed = elapsed > 40 ? speed : trackpadSpeed + 0.35 * (speed - trackpadSpeed);
+        lastTrackpadEvent = now;
+        gain *= 0.8 + Math.min(trackpadSpeed / 24, 1.25);
       }
       ax += dx * gain; ay += dy * gain;
-    } else if (S.mouse === 'desk') {
+      const delay = 8 - (now - lastMotionSent);
+      if (!motionTimer) {
+        if (delay <= 0) flushMotion();
+        else motionTimer = setTimeout(flushMotion, delay);
+      }
+    } else {
       absPending = contentPoint(e);
+      if (!raf) raf = requestAnimationFrame(flushDesktop);
     }
-    schedule();
   });
 
-  const held = new Set();
-  function onButton(e, down) {
-    if (!connected || !$('gate').hidden) return;
-    if (e.target.closest && e.target.closest('.hud')) return;
-    if (down && S.mouse === 'game' && !locked()) { lock(); return; }
+  video.addEventListener('mousedown', (e) => {
+    if (!canControl()) return;
     e.preventDefault();
-    if (down) held.add(e.button);
-    else if (!held.delete(e.button)) return; // släpp bara knappar vi faktiskt tryckt ned
-    send(['b', e.button, down ? 1 : 0]);
+    if (S.mouse === 'desk') {
+      // Klicket och dess position måste levereras i samma ordning.
+      absPending = null;
+      send(['a', ...contentPoint(e)]);
+    }
+    if (heldButtons.has(e.button)) return;
+    const remoteButton = rightClickHeld && e.button === 0 ? 2 : e.button;
+    if ([...heldButtons.values()].includes(remoteButton) || send(['b', remoteButton, 1])) {
+      heldButtons.set(e.button, remoteButton);
+    }
+  });
+  document.addEventListener('mouseup', (e) => {
+    const remoteButton = heldButtons.get(e.button);
+    if (!heldButtons.delete(e.button)) return;
+    if (!inHud(e)) e.preventDefault();
+    if ([...heldButtons.values()].includes(remoteButton)) return;
+    if (S.mouse === 'desk' && e.target === video) {
+      absPending = null;
+      send(['a', ...contentPoint(e)]);
+    }
+    send(['b', remoteButton, 0]);
+  });
+  video.addEventListener('mouseout', (e) => {
+    if (S.mouse === 'desk' && !e.relatedTarget && heldButtons.size) resetInput();
+  });
+  for (const type of ['contextmenu', 'auxclick', 'dragstart']) {
+    video.addEventListener(type, (e) => { if (canControl()) e.preventDefault(); });
   }
-  document.addEventListener('mousedown', (e) => onButton(e, true));
-  document.addEventListener('mouseup', (e) => onButton(e, false));
-  document.addEventListener('contextmenu', (e) => { if (connected && !e.target.closest('.hud')) e.preventDefault(); });
 
-  let wheelAcc = 0, hwheelAcc = 0;
-  document.addEventListener('wheel', (e) => {
-    if (!connected || e.target.closest('.hud') || !$('gate').hidden) return;
+  video.addEventListener('wheel', (e) => {
+    if (!canControl()) return;
     e.preventDefault();
-    // Ett riktigt scrollhjul ger hela "notches" (wheelDelta i steg om 120): skicka dem rakt av.
+    // Ett scrollhjul ger hela steg om 120. Styrplattan samlar upp pixlar till steg.
     if (e.wheelDeltaY && e.wheelDeltaY % 120 === 0 && !e.wheelDeltaX) { send(['w', e.wheelDeltaY, 0]); return; }
     const mult = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
-    const step = S.pad === 'pad' ? 38 : 100; // trackpad: ~38 px tvåfingersvep = ett steg i hotbaren
+    const step = S.pad === 'pad' ? 38 : 100;
     wheelAcc += e.deltaY * mult; hwheelAcc += e.deltaX * mult;
     while (Math.abs(wheelAcc) >= step) { const s = Math.sign(wheelAcc); send(['w', -120 * s, 0]); wheelAcc -= s * step; }
     while (Math.abs(hwheelAcc) >= step) { const s = Math.sign(hwheelAcc); send(['w', 0, 120 * s]); hwheelAcc -= s * step; }
   }, { passive: false });
 
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && e.altKey && e.code === 'KeyM') { e.preventDefault(); togglePanel(); return; }
-    if (!connected || !$('gate').hidden || e.target.closest('.panel')) return;
+    if (e.ctrlKey && e.altKey && e.code === 'KeyM') {
+      e.preventDefault();
+      if (!e.repeat) togglePanel();
+      return;
+    }
+    if (e.code === 'Escape' && (controlling || lockPending)) {
+      e.preventDefault();
+      pauseControl();
+      return;
+    }
+    if (!canControl() || inHud(e)) return;
     e.preventDefault();
-    send(['k', e.code, 1]);
+    if (S.rightClick && e.code === S.rightClick) { rightClickHeld = true; return; }
+    if (e.code && send(['k', e.code, 1])) heldKeys.add(e.code);
   });
   document.addEventListener('keyup', (e) => {
-    if (!connected || !$('gate').hidden || e.target.closest('.panel')) return;
-    e.preventDefault();
+    if (rightClickHeld && e.code === S.rightClick) {
+      rightClickHeld = false;
+      e.preventDefault();
+      return;
+    }
+    if (!heldKeys.delete(e.code)) return;
+    if (!inHud(e)) e.preventDefault();
     send(['k', e.code, 0]);
   });
-  const releaseAll = () => { held.clear(); send(['r']); };
-  window.addEventListener('blur', releaseAll);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
-  document.addEventListener('pointerlockchange', () => {
+
+  function resetInput() {
+    heldKeys.clear();
+    heldButtons.clear();
+    rightClickHeld = false;
+    if (raf) cancelAnimationFrame(raf);
+    clearTimeout(motionTimer);
+    clearTimeout(resendTimer);
+    motionTimer = undefined;
+    ax = ay = raf = wheelAcc = hwheelAcc = 0;
+    lastMotionSent = lastTrackpadEvent = -Infinity;
+    absPending = null;
+    send(['r']);
+  }
+  function paintControl() {
+    $('controlBtn').hidden = !ready || !$('gate').hidden;
+    $('controlBtn').textContent = lockPending ? 'Låser musen…' : locked() ? 'Esc pausar styrning' : controlling ? 'Pausa styrning' : 'Ta kontroll';
+    $('controlBtn').disabled = lockPending;
+    $('deskFallback').hidden = !ready || !lockFailed;
+    $('controlStatus').textContent = lockFailed ? 'Webbläsaren kunde inte låsa musen.' : '';
+    $('controlStatus').hidden = !ready || !lockFailed;
+    $('startMenuBtn').disabled = $('escBtn').disabled = !ready;
     document.body.classList.toggle('locked', locked());
-    if (!locked()) releaseAll();
+  }
+  function pauseControl() {
+    if (controlling) resetInput();
+    controlling = false;
+    if (locked()) document.exitPointerLock();
+    paintControl();
+  }
+  function lockError() {
+    if (!lockPending) return;
+    clearTimeout(lockTimer);
+    lockPending = false;
+    lockFailed = controlling;
+    pauseControl();
+  }
+  document.addEventListener('pointerlockerror', lockError);
+  document.addEventListener('pointerlockchange', () => {
+    clearTimeout(lockTimer);
+    lockPending = false;
+    if (!locked() || !controlling || S.mouse !== 'game') pauseControl();
+    else {
+      motionSeq = motionX = motionY = 0;
+      if (cumulativeMotion) send(['p', ++motionEpoch]);
+      paintControl();
+    }
   });
+  window.addEventListener('blur', pauseControl);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pauseControl(); });
+  window.addEventListener('pagehide', closeConnection);
+  window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
-  async function lock() {
-    try { await video.requestPointerLock({ unadjustedMovement: true }); }
-    catch { try { await video.requestPointerLock(); } catch {} }
-  }
-  async function fullscreen() {
-    try {
-      if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
-      if (navigator.keyboard && navigator.keyboard.lock) await navigator.keyboard.lock();
-    } catch {}
-  }
-
-  $('gBtn').addEventListener('click', async () => {
-    if (!connected) { location.reload(); return; }
+  function startControl() {
+    if (!ready || stopped || lockPending) return;
     $('gate').hidden = true;
+    togglePanel(false);
+    video.focus({ preventScroll: true });
+    controlling = true;
+    lockFailed = false;
+    if (S.mouse === 'game' && !locked()) {
+      lockPending = true;
+      lockTimer = setTimeout(lockError, 5000);
+      try { video.requestPointerLock()?.catch(lockError); } catch { lockError(); }
+    }
     video.muted = false;
     video.play().catch(() => {});
-    await fullscreen();
-    if (S.mouse === 'game') lock();
-    setTimeout(() => $('hint').classList.add('fade'), 5000);
-  });
+    paintControl();
+  }
+
+  $('gBtn').addEventListener('click', () => { if (retry) location.reload(); else startControl(); });
+  $('controlBtn').addEventListener('click', () => { if (controlling) pauseControl(); else startControl(); });
+  $('deskFallback').addEventListener('click', () => { $('segMouse').querySelector('[data-v="desk"]').click(); startControl(); });
 
   // ---- Panel ----
   function togglePanel(force) {
     const open = force ?? $('panel').hidden;
     $('panel').hidden = !open;
     $('pill').setAttribute('aria-expanded', String(open));
-    if (open && locked()) document.exitPointerLock();
+    if (open) pauseControl();
   }
   $('pill').addEventListener('click', () => togglePanel());
   function seg(id, key, onChange) {
@@ -339,17 +529,40 @@
     el.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
       S[key] = isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v;
-      saveS(); paint(); onChange && onChange();
+      saveS(); paint(); onChange?.();
     });
     paint();
   }
-  seg('segMouse', 'mouse');
+  seg('segMouse', 'mouse', () => {
+    lockFailed = false;
+    document.body.classList.toggle('desk', S.mouse === 'desk');
+    pauseControl();
+  });
   seg('segPad', 'pad');
   seg('segRate', 'rate', () => send(['q', S.rate]));
+  $('rightClick').value = S.rightClick;
+  $('rightClick').addEventListener('change', (e) => { pauseControl(); S.rightClick = e.target.value; saveS(); });
   $('sens').value = S.sens; $('sensV').textContent = S.sens.toFixed(2) + '×';
   $('sens').addEventListener('input', (e) => { S.sens = +e.target.value; $('sensV').textContent = S.sens.toFixed(2) + '×'; saveS(); });
-  $('fsBtn').addEventListener('click', () => { if (document.fullscreenElement) document.exitFullscreen(); else fullscreen(); });
-  $('endBtn').addEventListener('click', () => { releaseAll(); try { pc && pc.close(); } catch {} location.href = '/app'; });
+  $('fsBtn').addEventListener('click', async () => {
+    pauseControl();
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    } catch {}
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) pauseControl();
+    $('fsBtn').textContent = document.fullscreenElement ? 'Lämna helskärm' : 'Helskärm';
+  });
+  function tapKey(code) {
+    if (!ready) return;
+    send(['k', code, 1]);
+    send(['k', code, 0]);
+  }
+  $('startMenuBtn').addEventListener('click', () => tapKey('MetaLeft'));
+  $('escBtn').addEventListener('click', () => tapKey('Escape'));
+  $('endBtn').addEventListener('click', () => { closeConnection(); location.href = '/app'; });
 
   // ---- Statistik ----
   let lastBytes = 0, lastT = 0, lastDecT = 0, lastDecN = 0;
@@ -387,7 +600,11 @@
     $('sRoute').textContent = route;
   }
 
-  fetch('/api/me').then(async (r) => { if (!r.ok) location.replace('/login'); else connect(await r.json()); });
+  fetch('/api/me').then(async (r) => {
+    if (r.status === 401) return location.replace('/login');
+    if (!r.ok) throw new Error('Servern svarade ' + r.status);
+    await connect(await r.json());
+  }).catch((e) => connectionFailed('Kunde inte ansluta', e.message));
 })();
 </script>
 </body>

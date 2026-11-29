@@ -3,6 +3,7 @@
 // Relä behövs när båda sidor sitter bakom strikta NAT (t.ex. mobilnät/hotspot).
 import { readSession } from './_session.js';
 
+const TURN_TTL_SECONDS = 24 * 3600;
 const STUN = { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] };
 
 export default async function handler(req, res) {
@@ -18,11 +19,13 @@ export default async function handler(req, res) {
     const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${id}/credentials/generate-ice-servers`, {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ttl: 6 * 3600 })
+      body: JSON.stringify({ ttl: TURN_TTL_SECONDS })
     });
+    if (!r.ok) throw new Error('TURN ' + r.status);
     const j = await r.json();
-    const ice = Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers];
-    return res.status(200).json({ iceServers: [STUN, ...ice.filter(Boolean)], relay: true });
+    const ice = [j.iceServers].flat().filter((s) => s?.username && s.credential &&
+      [s.urls].flat().some((url) => typeof url === 'string' && /^turns?:/.test(url)));
+    return res.status(200).json({ iceServers: [STUN, ...ice], relay: ice.length > 0 });
   } catch {
     return res.status(200).json({ iceServers: [STUN], relay: false });
   }

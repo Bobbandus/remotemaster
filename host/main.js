@@ -77,6 +77,8 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('render-process-gone', () => setStreaming(false));
+  win.webContents.on('destroyed', () => setStreaming(false));
   // Stäng = göm vid klockan. Värden fortsätter så du inte blir utkastad.
   win.on('close', (e) => {
     if (quitting) return;
@@ -197,13 +199,21 @@ ipcMain.handle('screen:source', async () => {
   const src = sources.find((s) => s.display_id === String(d.id)) || sources[0];
   return { id: src.id, width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) };
 });
-ipcMain.on('input', (_e, raw) => input.handle(raw));
-
 let blocker = null;
-ipcMain.on('stream:active', (_e, on) => {
+function setStreaming(on) {
   if (on && blocker == null) blocker = powerSaveBlocker.start('prevent-display-sleep');
-  if (!on && blocker != null) { powerSaveBlocker.stop(blocker); blocker = null; input.releaseAll(); }
+  if (!on) {
+    input.releaseAll();
+    if (blocker != null) powerSaveBlocker.stop(blocker);
+    blocker = null;
+  }
   if (tray) tray.setToolTip(on ? 'RemoteMaster · ansluten' : 'RemoteMaster');
+}
+ipcMain.on('input', (e, raw) => {
+  if (blocker != null && e.sender === win?.webContents) input.handle(raw);
+});
+ipcMain.on('stream:active', (e, on) => {
+  if (e.sender === win?.webContents) setStreaming(on);
 });
 
 app.whenReady().then(() => {

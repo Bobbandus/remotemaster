@@ -99,8 +99,9 @@
     $('lGo').disabled = false; $('lGo').textContent = 'Logga in';
   });
   $('goIncognito').addEventListener('click', async () => { cfg = await host.setConfig({ mode: 'incognito' }); showView(); });
-  $('toLogin').addEventListener('click', async () => { cfg = await host.logout(); pair = null; showView(); });
+  $('toLogin').addEventListener('click', async () => { endSession(); cfg = await host.logout(); pair = null; showView(); });
   $('logout').addEventListener('click', async () => {
+    endSession();
     try { await fetch(`${SERVER}/api/hosts?hostId=${cfg.hostId}`, { method: 'DELETE', headers: authHeaders() }); } catch {}
     cfg = await host.logout();
     showView();
@@ -179,7 +180,7 @@
   }
 
   // ---- Session ----
-  let sess = null;
+  let sess = null, sessionAttempt = 0;
   const seen = new Set();
   const waitIce = (pc, ms) => new Promise((res) => {
     if (pc.iceGatheringState === 'complete') return res();
@@ -194,84 +195,152 @@
     } catch (e) { console.warn('codec', e); }
   }
 
-  async function setBitrate(kbps) {
+  function setBitrate() {
     if (!sess) return;
-    const s = sess.pc.getSenders().find((x) => x.track && x.track.kind === 'video');
-    if (!s) return;
-    const p = s.getParameters();
-    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-    p.encodings[0].maxBitrate = Math.max(1000, Math.min(cfg.bitrate, kbps)) * 1000;
-    p.encodings[0].maxFramerate = cfg.fps;
-    p.degradationPreference = 'maintain-framerate';
-    try { await s.setParameters(p); } catch (e) { console.warn('bitrate', e); }
+    const session = sess;
+    session.bitrateUpdate = (session.bitrateUpdate ?? Promise.resolve()).then(async () => {
+      if (sess !== session) return;
+      const sender = session.pc.getSenders().find((x) => x.track?.kind === 'video');
+      if (!sender) return;
+      const p = sender.getParameters();
+      if (!p.encodings?.length) return;
+      const kbps = session.requestedBitrate;
+      p.encodings[0].maxBitrate = Math.max(1000, Math.min(cfg.bitrate, kbps)) * 1000;
+      p.encodings[0].maxFramerate = cfg.fps;
+      p.degradationPreference = kbps >= 45000 ? 'maintain-resolution' : 'maintain-framerate';
+      await sender.setParameters(p);
+    }).catch((e) => console.warn('bitrate', e));
+    return session.bitrateUpdate;
   }
 
   async function capture() {
     const src = await host.screenSource();
-    const video = { mandatory: {
-      chromeMediaSource: 'desktop', chromeMediaSourceId: src.id,
-      maxWidth: src.width, maxHeight: src.height, maxFrameRate: cfg.fps
-    } };
+    const desktop = { chromeMediaSource: 'desktop', chromeMediaSourceId: src.id };
+    const limits = { ...desktop, maxWidth: src.width, maxHeight: src.height, maxFrameRate: cfg.fps };
+    const native = { mandatory: { ...limits, minWidth: src.width, minHeight: src.height } };
+    const audio = { mandatory: { chromeMediaSource: 'desktop' } };
     try {
-      return await navigator.mediaDevices.getUserMedia({ audio: { mandatory: { chromeMediaSource: 'desktop' } }, video });
+      return await navigator.mediaDevices.getUserMedia({ audio, video: native });
     } catch {
-      return navigator.mediaDevices.getUserMedia({ audio: false, video });
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio, video: { mandatory: limits } });
+      } catch {
+        return navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: limits } });
+      }
     }
   }
 
   async function startSession(who, name, k, m) {
     endSession();
-    const [stream, ICE] = await Promise.all([capture(), iceServers()]);
-    const v = stream.getVideoTracks()[0];
-    const a = stream.getAudioTracks()[0];
-    v.contentHint = 'motion';
-    const pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
-    sess = { pc, stream, who, name, started: Date.now(), state: 'connecting' };
-    heartbeat();
-    await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
-    for (const t of pc.getTransceivers()) {
-      const kind = t.receiver.track.kind;
-      const track = kind === 'video' ? v : a;
-      if (track) {
-        await t.sender.replaceTrack(track);
-        t.direction = 'sendonly';
-        if (kind === 'video') preferH264(t);
-      } else t.direction = 'inactive';
-    }
-    pc.ondatachannel = (e) => {
-      e.channel.onmessage = (ev) => {
-        const s = String(ev.data);
-        if (s.startsWith('["q"')) { try { setBitrate(+JSON.parse(s)[1]); } catch {} return; }
-        host.input(s);
-      };
-    };
-    pc.onconnectionstatechange = () => {
-      if (!sess || sess.pc !== pc) return;
-      sess.state = pc.connectionState;
-      if (pc.connectionState === 'connected') host.streaming(true);
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') endSession();
-      if (pc.connectionState === 'disconnected') {
-        setTimeout(() => { if (sess && sess.pc === pc && pc.connectionState === 'disconnected') endSession(); }, 8000);
+    const attempt = sessionAttempt;
+    let stream;
+    try {
+      const [captured, ICE] = await Promise.all([capture(), iceServers()]);
+      stream = captured;
+      if (attempt !== sessionAttempt) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
       }
+
+      const v = stream.getVideoTracks()[0];
+      const a = stream.getAudioTracks()[0];
+      v.contentHint = 'motion';
+      let motionEpoch = null, motionSeq = 0, motionX = 0, motionY = 0;
+      const pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
+      const s = sess = { pc, stream, who, name, started: Date.now(), state: 'connecting', requestedBitrate: 20000 };
+      const current = () => sess === s;
+      const live = () => current() && pc.connectionState === 'connected';
+      v.addEventListener('ended', () => { if (current()) endSession(); });
+      s.connectTimer = setTimeout(() => { if (current()) endSession(); }, 30000);
+      heartbeat();
       renderSession();
-    };
-    // Kom vi aldrig fram (t.ex. blockerat nät) – släpp skärmen efter en stund.
-    setTimeout(() => { if (sess && sess.pc === pc && pc.connectionState !== 'connected') endSession(); }, 30000);
-    await pc.setLocalDescription(await pc.createAnswer());
-    await waitIce(pc, 2500);
-    await setBitrate(cfg.bitrate);
-    const to = 's:' + m.sid;
-    await spost(to, await C.seal(k, { t: 'answer', sdp: pc.localDescription.sdp }, to));
-    renderSession();
+
+      pc.ondatachannel = (e) => {
+        const channel = e.channel;
+        if (!['ctl', 'mv'].includes(channel.label)) return;
+        if (channel.label === 'ctl') {
+          channel.onclose = () => { if (current()) endSession(); };
+        }
+        channel.onmessage = (ev) => {
+          if (!live()) return;
+          const raw = String(ev.data);
+          let packet;
+          try { packet = JSON.parse(raw); } catch { return; }
+          if (!Array.isArray(packet)) return;
+          const [type, a, b, x, y] = packet;
+          if (channel.label === 'ctl') {
+            if (type === 'q') {
+              if (Number.isFinite(a)) {
+                s.requestedBitrate = a;
+                setBitrate();
+              }
+              return;
+            }
+            if (type === 'p' && Number.isSafeInteger(a)) {
+              motionEpoch = a;
+              motionSeq = motionX = motionY = 0;
+              return;
+            }
+            if (type === 'r') motionEpoch = null;
+            host.input(raw);
+          } else if (type === 'm2') {
+            if (a !== motionEpoch || motionEpoch === null || ![b, x, y].every(Number.isSafeInteger) || b <= motionSeq) return;
+            host.input(JSON.stringify(['m', x - motionX, y - motionY]));
+            motionSeq = b; motionX = x; motionY = y;
+          } else if (type === 'm' || type === 'a') {
+            host.input(raw);
+          }
+        };
+      };
+      pc.onconnectionstatechange = () => {
+        if (!current()) return;
+        const state = s.state = pc.connectionState;
+        clearTimeout(s.disconnectTimer);
+        if (state === 'failed' || state === 'closed') { endSession(); return; }
+        if (state !== 'connected') motionEpoch = null;
+        host.streaming(state === 'connected');
+        if (state === 'connected') clearTimeout(s.connectTimer);
+        if (state === 'disconnected') {
+          s.disconnectTimer = setTimeout(() => { if (current()) endSession(); }, 8000);
+        }
+        renderSession();
+      };
+
+      await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+      for (const t of pc.getTransceivers()) {
+        const kind = t.receiver.track.kind;
+        const track = kind === 'video' ? v : a;
+        if (track) {
+          await t.sender.replaceTrack(track);
+          t.direction = 'sendonly';
+          if (kind === 'video') preferH264(t);
+        } else t.direction = 'inactive';
+      }
+      await pc.setLocalDescription(await pc.createAnswer());
+      await waitIce(pc, 2500);
+      if (!current()) return;
+      await setBitrate();
+      const to = 's:' + m.sid;
+      const answer = await C.seal(k, { t: 'answer', sdp: pc.localDescription.sdp, motion: 1 }, to);
+      if (current()) await spost(to, answer);
+    } catch (e) {
+      if (attempt !== sessionAttempt) return;
+      if (sess) endSession();
+      else stream?.getTracks().forEach((t) => t.stop());
+      throw e;
+    }
   }
 
   function endSession() {
+    sessionAttempt++;
     if (!sess) return;
     const s = sess;
     sess = null;
-    try { s.stream.getTracks().forEach((t) => t.stop()); } catch {}
-    try { s.pc.close(); } catch {}
+    clearTimeout(s.connectTimer);
+    clearTimeout(s.disconnectTimer);
     host.streaming(false);
+    s.stream.getTracks().forEach((t) => t.stop());
+    s.pc.close();
     renderSession();
     heartbeat();
   }
@@ -367,7 +436,7 @@
   $('br').addEventListener('input', (e) => { $('brV').textContent = e.target.value + ' Mbit/s'; });
   $('br').addEventListener('change', async (e) => {
     cfg = await host.setConfig({ bitrate: +e.target.value * 1000 });
-    setBitrate(cfg.bitrate);
+    setBitrate();
   });
   const paintAuto = (on) => $('auto').setAttribute('aria-checked', String(on));
   paintAuto(await host.getAutostart());
