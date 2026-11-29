@@ -89,7 +89,7 @@
         <button type="button" data-v="pad">Trackpad</button>
       </div>
     </div>
-    <label class="opt">Håll ned för högerklick
+    <label class="opt">Håll ned för högerklick i spelläge
       <select id="rightClick">
         <option value="KeyV">V</option>
         <option value="KeyB">B</option>
@@ -428,7 +428,7 @@
     }
     if (!canControl() || inHud(e)) return;
     e.preventDefault();
-    if (S.rightClick && e.code === S.rightClick) { rightClickHeld = true; return; }
+    if (S.mouse === 'game' && S.rightClick && e.code === S.rightClick) { rightClickHeld = true; return; }
     if (e.code && send(['k', e.code, 1])) heldKeys.add(e.code);
   });
   document.addEventListener('keyup', (e) => {
