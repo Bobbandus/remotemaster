@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const input = require('./input');
+const windowsApps = require('./windows-apps');
 
 const SERVER = process.env.RM_SERVER || 'https://remotemaster.vercel.app';
 const RELEASES = 'https://github.com/Bobbandus/remotemaster/releases/latest';
@@ -112,6 +113,9 @@ app.on('second-instance', show);
 
 // ---- Uppdateringar ----
 let updateState = { state: 'idle' };
+let performUpdateCheck = async () => {};
+let updateCheck = null;
+let installDownloadedUpdate = null;
 function sendUpdate(s) {
   updateState = s;
   if (win && !win.isDestroyed()) win.webContents.send('update', s);
@@ -124,37 +128,77 @@ const newer = (a, b) => {
 // Reserv: fråga GitHub direkt. Om det finns en nyare version och auto-uppdateringen
 // inte fungerar visas en banner med länk.
 async function manualCheck(reason) {
-  try {
-    const r = await net.fetch('https://api.github.com/repos/Bobbandus/remotemaster/releases/latest', { headers: { 'User-Agent': 'RemoteMaster' } });
-    const j = await r.json();
-    if (j.tag_name && newer(j.tag_name, app.getVersion())) {
-      sendUpdate({ state: 'manual', version: j.tag_name.replace(/^v/, ''), url: j.html_url || RELEASES, reason });
-    }
-  } catch { /* offline: försök igen senare */ }
+  const r = await net.fetch('https://api.github.com/repos/Bobbandus/remotemaster/releases/latest', { headers: { 'User-Agent': 'RemoteMaster' } });
+  if (!r.ok) throw new Error('GitHub ' + r.status);
+  const j = await r.json();
+  if (!j.tag_name || !newer(j.tag_name, app.getVersion())) return false;
+  sendUpdate({ state: 'manual', version: j.tag_name.replace(/^v/, ''), url: RELEASES, reason });
+  return true;
+}
+function checkUpdate() {
+  if (updateCheck) return updateCheck;
+  if (['ready', 'downloading', 'installing'].includes(updateState.state)) return Promise.resolve(updateState);
+  sendUpdate({ state: 'checking' });
+  updateCheck = performUpdateCheck().catch(() => sendUpdate({ state: 'error' })).then(() => {
+    if (updateState.state === 'checking') sendUpdate({ state: 'idle' });
+    updateCheck = null;
+    return updateState;
+  });
+  return updateCheck;
 }
 function startUpdater() {
   const portable = !!process.env.PORTABLE_EXECUTABLE_FILE;
   if (!app.isPackaged || portable) {
-    manualCheck(portable ? 'portable' : 'dev');
-    setInterval(() => manualCheck(portable ? 'portable' : 'dev'), 6 * 3600e3);
-    return;
+    performUpdateCheck = () => manualCheck(portable ? 'portable' : 'dev');
+  } else {
+    try {
+      const { autoUpdater } = require('electron-updater');
+      autoUpdater.autoDownload = true;
+      autoUpdater.autoInstallOnAppQuit = true;
+      autoUpdater.on('update-available', (i) => sendUpdate({ state: 'downloading', version: i.version }));
+      autoUpdater.on('update-downloaded', (i) => sendUpdate({ state: 'ready', version: i.version }));
+      const fallback = async () => {
+        try { if (await manualCheck('broken')) return; } catch {}
+        sendUpdate({ state: 'error' });
+      };
+      autoUpdater.on('error', () => {
+        // Nedladdningen kan fallera efter att själva versionskontrollen avslutats.
+        if (updateState.state === 'installing') {
+          quitting = false;
+          sendUpdate({ state: 'ready', version: updateState.version });
+        } else if (!updateCheck) fallback();
+      });
+      performUpdateCheck = () => autoUpdater.checkForUpdates().catch(fallback);
+      installDownloadedUpdate = () => autoUpdater.quitAndInstall(true, true);
+    } catch {
+      performUpdateCheck = () => manualCheck('broken');
+    }
   }
-  let autoUpdater;
-  try { ({ autoUpdater } = require('electron-updater')); } catch { manualCheck('broken'); return; }
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('update-available', (i) => sendUpdate({ state: 'downloading', version: i.version }));
-  autoUpdater.on('update-downloaded', (i) => sendUpdate({ state: 'ready', version: i.version }));
-  autoUpdater.on('error', () => manualCheck('broken'));
-  const check = () => autoUpdater.checkForUpdates().catch(() => manualCheck('broken'));
-  check();
-  setInterval(check, 6 * 3600e3);
-  ipcMain.on('update:install', () => { quitting = true; input.releaseAll(); autoUpdater.quitAndInstall(true, true); });
+  checkUpdate();
+  setInterval(checkUpdate, 6 * 3600e3);
 }
 
 // ---- IPC ----
 ipcMain.handle('cfg:get', () => publicCfg());
 ipcMain.handle('update:get', () => updateState);
+ipcMain.handle('update:check', (e, remote) => {
+  if (isHostRenderer(e) && (!remote || blocker != null)) return checkUpdate();
+  return updateState;
+});
+ipcMain.handle('update:install', (e, version, remote) => {
+  if (!isHostRenderer(e) || (remote && blocker == null) || !installDownloadedUpdate ||
+      updateState.state !== 'ready' || version !== updateState.version) return false;
+  sendUpdate({ state: 'installing', version });
+  setTimeout(() => {
+    quitting = true;
+    input.releaseAll();
+    try { installDownloadedUpdate(); } catch {
+      quitting = false;
+      sendUpdate({ state: 'ready', version });
+    }
+  }, 750);
+  return true;
+});
 ipcMain.handle('cfg:set', (_e, patch) => {
   if (typeof patch.hostName === 'string') cfg.hostName = patch.hostName.slice(0, 40) || os.hostname();
   if (Number.isFinite(patch.bitrate)) cfg.bitrate = Math.max(2000, Math.min(150000, patch.bitrate | 0));
@@ -197,9 +241,19 @@ ipcMain.handle('screen:source', async () => {
   const d = screen.getPrimaryDisplay();
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
   const src = sources.find((s) => s.display_id === String(d.id)) || sources[0];
+  if (!src) throw new Error('Ingen skärm tillgänglig för delning.');
   return { id: src.id, width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) };
 });
 let blocker = null;
+const isHostRenderer = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
+ipcMain.handle('game:foreground', (e) => {
+  if (blocker == null || !isHostRenderer(e)) return false;
+  try { return windowsApps.foregroundIsGame(); } catch { return false; }
+});
+ipcMain.handle('game:launch', async (e, id) => {
+  if (blocker == null || !isHostRenderer(e)) return false;
+  try { return await windowsApps.launchGame(id); } catch { return false; }
+});
 function setStreaming(on) {
   if (on && blocker == null) blocker = powerSaveBlocker.start('prevent-display-sleep');
   if (!on) {
@@ -210,10 +264,10 @@ function setStreaming(on) {
   if (tray) tray.setToolTip(on ? 'RemoteMaster · ansluten' : 'RemoteMaster');
 }
 ipcMain.on('input', (e, raw) => {
-  if (blocker != null && e.sender === win?.webContents) input.handle(raw);
+  if (blocker != null && isHostRenderer(e)) input.handle(raw);
 });
 ipcMain.on('stream:active', (e, on) => {
-  if (e.sender === win?.webContents) setStreaming(on);
+  if (isHostRenderer(e)) setStreaming(on);
 });
 
 app.whenReady().then(() => {

@@ -1,7 +1,7 @@
 {
   "name": "remotemaster-host",
   "productName": "RemoteMaster",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "RemoteMaster värd: delar skärmen och tar emot styrning",
   "author": "Bobbandus",
@@ -22,6 +22,7 @@
       "preload.js",
       "input.js",
       "keymap.js",
+      "windows-apps.js",
       "renderer/**",
       "build/icon.png"
     ],

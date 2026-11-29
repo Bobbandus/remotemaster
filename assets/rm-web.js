@@ -15,22 +15,28 @@
   }
   async function post(to, msg) {
     const r = await fetch('/api/signal', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, msg })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, msg }),
+      signal: AbortSignal.timeout(12000)
     });
     if (!r.ok) fail(r);
   }
-  async function get(keys, wait) {
-    const r = await fetch('/api/signal?keys=' + keys.join(',') + '&wait=' + wait, { cache: 'no-store' });
+  async function get(keys, wait, signal) {
+    const r = await fetch('/api/signal?keys=' + keys.join(',') + '&wait=' + wait, { cache: 'no-store', signal });
     if (!r.ok) fail(r);
     const j = await r.json();
     return j.key ? j : null;
   }
   async function waitFor(keys, ms) {
+    const signal = AbortSignal.timeout(ms);
     const end = Date.now() + ms;
-    while (Date.now() < end) {
-      const left = Math.ceil((end - Date.now()) / 1000);
-      const hit = await get(keys, Math.min(20, Math.max(1, left)));
-      if (hit) return hit;
+    try {
+      while (Date.now() < end) {
+        const left = Math.ceil((end - Date.now()) / 1000);
+        const hit = await get(keys, Math.min(20, Math.max(1, left)), signal);
+        if (hit) return hit;
+      }
+    } catch (e) {
+      if (!signal.aborted) throw e;
     }
     return null;
   }
@@ -46,7 +52,7 @@
     try { return JSON.parse(localStorage.getItem('rm.acct')); } catch { return null; }
   }
   async function hosts() {
-    const r = await fetch('/api/hosts', { cache: 'no-store' });
+    const r = await fetch('/api/hosts', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
     if (!r.ok) fail(r);
     return (await r.json()).hosts || [];
   }

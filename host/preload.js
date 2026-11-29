@@ -10,9 +10,12 @@ contextBridge.exposeInMainWorld('host', {
   getAutostart: () => ipcRenderer.invoke('autostart:get'),
   setAutostart: (on) => ipcRenderer.invoke('autostart:set', on),
   screenSource: () => ipcRenderer.invoke('screen:source'),
+  gameForeground: () => ipcRenderer.invoke('game:foreground'),
+  launchGame: (id) => ipcRenderer.invoke('game:launch', id),
   input: (raw) => ipcRenderer.send('input', raw),
   streaming: (on) => ipcRenderer.send('stream:active', !!on),
   getUpdate: () => ipcRenderer.invoke('update:get'),
+  checkUpdate: (remote = false) => ipcRenderer.invoke('update:check', remote),
   onUpdate: (fn) => ipcRenderer.on('update', (_e, s) => fn(s)),
-  installUpdate: () => ipcRenderer.send('update:install')
+  installUpdate: (version, remote = false) => ipcRenderer.invoke('update:install', version, remote)
 });

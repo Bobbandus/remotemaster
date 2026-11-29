@@ -8,9 +8,12 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const hostInbox = () => 'h:' + cfg.hostId;
   const authHeaders = () => (cfg.mode === 'account' && cfg.account ? { Authorization: 'Bearer ' + cfg.account.token } : {});
+  let sess = null, sessionAttempt = 0;
 
   // ---- Uppdateringsbanner ----
+  let update = { state: 'idle' };
   function paintUpdate(s) {
+    update = s;
     $('bManual').hidden = s.state !== 'manual';
     $('bReady').hidden = s.state !== 'ready';
     if (s.state === 'manual') {
@@ -20,17 +23,47 @@
       $('bManualLink').href = s.url || cfg.releases;
     }
     if (s.state === 'ready') $('bReadyTxt').textContent = `Version ${s.version} är nedladdad.`;
+    $('settingsInstallBtn').hidden = s.state !== 'ready';
+    $('settingsManualLink').hidden = s.state !== 'manual';
+    $('settingsManualLink').href = cfg.releases;
+    $('checkUpdateBtn').disabled = ['checking', 'downloading', 'ready', 'installing'].includes(s.state);
+    $('settingsUpdate').textContent = {
+      checking: 'Söker efter uppdateringar…',
+      downloading: `Laddar ner version ${s.version}…`,
+      ready: `Version ${s.version} är redo att installeras.`,
+      installing: 'Installerar och startar om…',
+      manual: `Version ${s.version} finns att ladda ner.`,
+      error: 'Kunde inte söka efter uppdateringar. Försök igen.'
+    }[s.state] ?? `Installerad version ${cfg.version}.`;
+    sendUpdateStatus();
+  }
+  function sendControl(channel, message) {
+    if (channel?.readyState !== 'open') return;
+    try { channel.send(JSON.stringify(message)); } catch {}
+  }
+  function sendUpdateStatus() {
+    if (sess?.pc.connectionState === 'connected') {
+      sendControl(sess.control, ['update', update.state, update.version]);
+    }
   }
   host.onUpdate(paintUpdate);
   paintUpdate(await host.getUpdate());
-  $('bReadyBtn').addEventListener('click', () => {
-    if (sess && !confirm('Någon är ansluten. Starta om ändå?')) return;
-    host.installUpdate();
+  $('checkUpdateBtn').addEventListener('click', async () => {
+    const result = await host.checkUpdate();
+    if (result.state === 'idle') $('settingsUpdate').textContent = 'Du har den senaste versionen.';
   });
+  async function installUpdate() {
+    if (sess && !confirm('Någon är ansluten. Starta om ändå?')) return;
+    if (await host.installUpdate(update.version)) $('settings').close();
+  }
+  $('bReadyBtn').addEventListener('click', installUpdate);
+  $('settingsInstallBtn').addEventListener('click', installUpdate);
 
   // ---- Server ----
   async function sget(keys, wait) {
-    const r = await fetch(`${SERVER}/api/signal?keys=${keys.join(',')}&wait=${wait}`, { cache: 'no-store' });
+    const r = await fetch(`${SERVER}/api/signal?keys=${keys.join(',')}&wait=${wait}`, {
+      cache: 'no-store', signal: AbortSignal.timeout((wait + 10) * 1000)
+    });
     if (r.status === 503) throw new Error('Servern saknar databas för signalering');
     if (!r.ok) throw new Error('Servern svarade ' + r.status);
     const j = await r.json();
@@ -38,7 +71,8 @@
   }
   async function spost(to, msg) {
     const r = await fetch(`${SERVER}/api/signal`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, msg })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, msg }),
+      signal: AbortSignal.timeout(12000)
     });
     if (!r.ok) throw new Error('Servern svarade ' + r.status);
   }
@@ -101,24 +135,44 @@
   $('goIncognito').addEventListener('click', async () => { cfg = await host.setConfig({ mode: 'incognito' }); showView(); });
   $('toLogin').addEventListener('click', async () => { endSession(); cfg = await host.logout(); pair = null; showView(); });
   $('logout').addEventListener('click', async () => {
-    endSession();
-    try { await fetch(`${SERVER}/api/hosts?hostId=${cfg.hostId}`, { method: 'DELETE', headers: authHeaders() }); } catch {}
+    const headers = authHeaders();
+    const id = cfg.hostId;
+    stopHeartbeat();
     cfg = await host.logout();
+    endSession();
     showView();
+    try { await fetch(`${SERVER}/api/hosts?hostId=${id}`, { method: 'DELETE', headers }); } catch {}
   });
 
   // ---- Kontot: pulsslag så webben vet att datorn är online ----
-  let hbTimer = null;
-  async function heartbeat() {
+  let hbTimer, hbRequest;
+  function stopHeartbeat() {
     clearTimeout(hbTimer);
+    hbRequest?.abort();
+    hbRequest = null;
+  }
+  async function heartbeat() {
+    stopHeartbeat();
     if (cfg.mode !== 'account') return;
+    const req = hbRequest = new AbortController();
+    const token = cfg.account.token;
     try {
       const r = await fetch(`${SERVER}/api/hosts`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ hostId: cfg.hostId, name: cfg.hostName, version: cfg.version, busy: !!sess })
+        body: JSON.stringify({ hostId: cfg.hostId, name: cfg.hostName, version: cfg.version, busy: !!sess }),
+        signal: AbortSignal.any([req.signal, AbortSignal.timeout(10000)])
       });
-      if (r.status === 401) { cfg = await host.logout(); $('lErr').textContent = 'Inloggningen har gått ut. Logga in igen.'; showView(); return; }
+      if (hbRequest !== req || cfg.account?.token !== token) return;
+      if (r.status === 401) {
+        cfg = await host.logout();
+        endSession();
+        $('lErr').textContent = 'Inloggningen har gått ut. Logga in igen.';
+        showView();
+        return;
+      }
     } catch {}
+    if (hbRequest !== req || cfg.account?.token !== token) return;
+    hbRequest = null;
     hbTimer = setTimeout(heartbeat, 60000);
   }
 
@@ -180,7 +234,6 @@
   }
 
   // ---- Session ----
-  let sess = null, sessionAttempt = 0;
   const seen = new Set();
   const waitIce = (pc, ms) => new Promise((res) => {
     if (pc.iceGatheringState === 'complete') return res();
@@ -230,6 +283,24 @@
     }
   }
 
+  function watchGame(session, enabled = false) {
+    clearInterval(session.gameTimer);
+    const revision = session.gameRevision = (session.gameRevision ?? 0) + 1;
+    if (!enabled) return;
+    let previous, busy = false;
+    const publish = async () => {
+      if (busy || sess !== session || session.pc.connectionState !== 'connected') return;
+      busy = true;
+      const game = await host.gameForeground().catch(() => false);
+      busy = false;
+      if (sess !== session || session.gameRevision !== revision || game === previous) return;
+      previous = game;
+      sendControl(session.control, ['ctx', game]);
+    };
+    publish();
+    session.gameTimer = setInterval(publish, 350);
+  }
+
   async function startSession(who, name, k, m) {
     endSession();
     const attempt = sessionAttempt;
@@ -259,6 +330,8 @@
         const channel = e.channel;
         if (!['ctl', 'mv'].includes(channel.label)) return;
         if (channel.label === 'ctl') {
+          s.control = channel;
+          channel.onopen = sendUpdateStatus;
           channel.onclose = () => { if (current()) endSession(); };
         }
         channel.onmessage = (ev) => {
@@ -269,6 +342,29 @@
           if (!Array.isArray(packet)) return;
           const [type, a, b, x, y] = packet;
           if (channel.label === 'ctl') {
+            if (type === 'ctx') {
+              watchGame(s, a === true);
+              return;
+            }
+            if (type === 'launch') {
+              if (!['roblox', 'prism', 'steam'].includes(a) || s.launching) return;
+              s.launching = true;
+              host.launchGame(a).catch(() => false).then((ok) => {
+                if (live()) sendControl(channel, ['launch', a, ok]);
+                s.launching = false;
+              });
+              return;
+            }
+            if (type === 'update-check') {
+              host.checkUpdate(true).then(() => { if (live()) sendUpdateStatus(); }).catch(() => {});
+              return;
+            }
+            if (type === 'update-install') {
+              host.installUpdate(a, true).catch(() => false).then((ok) => {
+                if (live()) sendControl(channel, ['update-install', a, ok]);
+              });
+              return;
+            }
             if (type === 'q') {
               if (Number.isFinite(a)) {
                 s.requestedBitrate = a;
@@ -297,9 +393,15 @@
         const state = s.state = pc.connectionState;
         clearTimeout(s.disconnectTimer);
         if (state === 'failed' || state === 'closed') { endSession(); return; }
-        if (state !== 'connected') motionEpoch = null;
+        if (state !== 'connected') {
+          motionEpoch = null;
+          watchGame(s);
+        }
         host.streaming(state === 'connected');
-        if (state === 'connected') clearTimeout(s.connectTimer);
+        if (state === 'connected') {
+          clearTimeout(s.connectTimer);
+          sendUpdateStatus();
+        }
         if (state === 'disconnected') {
           s.disconnectTimer = setTimeout(() => { if (current()) endSession(); }, 8000);
         }
@@ -321,7 +423,7 @@
       if (!current()) return;
       await setBitrate();
       const to = 's:' + m.sid;
-      const answer = await C.seal(k, { t: 'answer', sdp: pc.localDescription.sdp, motion: 1 }, to);
+      const answer = await C.seal(k, { t: 'answer', sdp: pc.localDescription.sdp, motion: 1, controls: 1, version: cfg.version }, to);
       if (current()) await spost(to, answer);
     } catch (e) {
       if (attempt !== sessionAttempt) return;
@@ -338,6 +440,7 @@
     sess = null;
     clearTimeout(s.connectTimer);
     clearTimeout(s.disconnectTimer);
+    watchGame(s);
     host.streaming(false);
     s.stream.getTracks().forEach((t) => t.stop());
     s.pc.close();
@@ -418,6 +521,7 @@
   }
 
   // ---- Inställningar ----
+  $('settingsBtn').addEventListener('click', () => $('settings').showModal());
   $('hostName').value = cfg.hostName;
   $('hostName').addEventListener('change', async (e) => {
     cfg = await host.setConfig({ hostName: e.target.value.trim() });

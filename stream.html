@@ -52,7 +52,11 @@
   .gate p { margin: 0; max-width: 46ch; color: var(--muted); font-size: 15px; line-height: 1.5; }
   .gate .big { height: 52px; padding: 0 28px; border-radius: 10px; border: 0; background: var(--accent); color: var(--bg); font-size: 17px; font-weight: 700; cursor: pointer; }
   .gate a { font-size: 14px; }
-  .control-status { margin: 0; font-size: 13px; color: var(--muted); }
+  .control-status { margin: 0; font-size: 13px; color: var(--muted); pointer-events: none; }
+  .details summary { cursor: pointer; font-weight: 500; }
+  .details .row { margin-top: 8px; flex-wrap: wrap; }
+  .details .btn { min-width: 72px; padding: 0 8px; }
+  .details p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -77,11 +81,13 @@
       <div><span>Codec</span><span id="sCodec">–</span></div>
       <div><span>Rutt</span><span id="sRoute">–</span></div>
     </div>
-    <div class="opt">Mus
+    <div class="opt">Musstyrning
       <div class="seg" id="segMouse">
+        <button type="button" id="mouseAuto" data-v="auto" hidden>Auto</button>
         <button type="button" data-v="game">Spel (låst)</button>
         <button type="button" data-v="desk">Skrivbord</button>
       </div>
+      <small id="autoHint" hidden>Auto växlar med fönstret på värddatorn. Klicka i bilden när ett spel tar fokus.</small>
     </div>
     <div class="opt">Pekdon
       <div class="seg" id="segPad">
@@ -109,6 +115,23 @@
       </div>
       <small>Hög prioriterar skärpa. Värdappen sätter maxbitrate.</small>
     </div>
+    <details class="details" id="launchMenu" hidden>
+      <summary>Starta på värddatorn</summary>
+      <div class="row" id="launchButtons">
+        <button class="btn" type="button" data-app="roblox">Roblox</button>
+        <button class="btn" type="button" data-app="prism">Prism Launcher</button>
+        <button class="btn" type="button" data-app="steam">Steam</button>
+      </div>
+      <p id="launchStatus" role="status" hidden></p>
+    </details>
+    <details class="details" id="hostUpdateMenu" hidden>
+      <summary>Uppdatera värdappen</summary>
+      <p id="hostUpdateStatus" role="status"></p>
+      <div class="row">
+        <button class="btn" id="hostUpdateCheck" type="button">Sök efter uppdatering</button>
+        <button class="btn primary" id="hostUpdateInstall" type="button" hidden>Installera och återanslut</button>
+      </div>
+    </details>
     <div class="row">
       <button class="btn" id="startMenuBtn" type="button" disabled>Öppna Start</button>
       <button class="btn" id="escBtn" type="button" disabled>Skicka Esc</button>
@@ -124,7 +147,7 @@
   <h1 id="gTitle">Ansluter…</h1>
   <p id="gText">Krypterar och hittar vägen till datorn.</p>
   <button class="big" id="gBtn" type="button" hidden>Starta</button>
-  <a href="/app">Tillbaka till enheter</a>
+  <a id="backToDevices" href="/app">Tillbaka till enheter</a>
 </div>
 
 <script src="/assets/rm-crypto.js"></script>
@@ -154,18 +177,50 @@
   // ---- Inställningar (sparas per webbläsare) ----
   const S = Object.assign({ mouse: 'desk', pad: 'pad', sens: 1, rate: 20000, rightClick: 'KeyV' },
     (() => { try { return JSON.parse(localStorage.getItem('rm.stream')) || {}; } catch { return {}; } })());
-  if (!['game', 'desk'].includes(S.mouse)) S.mouse = 'desk';
+  if (!['auto', 'game', 'desk'].includes(S.mouse)) S.mouse = 'desk';
   if (!['mouse', 'pad'].includes(S.pad)) S.pad = 'pad';
   if (!Number.isFinite(S.sens) || S.sens < 0.2 || S.sens > 4) S.sens = 1;
   if (![8000, 20000, 45000].includes(S.rate)) S.rate = 20000;
   const rightClickKeys = [...$('rightClick').options].map((option) => option.value);
   if (!rightClickKeys.includes(S.rightClick)) S.rightClick = 'KeyV';
-  document.body.classList.toggle('desk', S.mouse === 'desk');
   const saveS = () => { try { localStorage.setItem('rm.stream', JSON.stringify(S)); } catch {} };
 
   let pc, ctl, mv, statsTimer, connectTimer;
   let ready = false, retry = false, stopped = false, wasReady = false;
-  let cumulativeMotion = false;
+  let cumulativeMotion = false, hostControls = false, hostGame = false, hostVersion;
+  const gameMode = () => S.mouse === 'game' || (S.mouse === 'auto' && hostGame);
+  const paintMouseLayout = () => document.body.classList.toggle('desk', !gameMode());
+  paintMouseLayout();
+
+  const updateKey = 'rm.hostUpdate.' + hostId;
+  let pendingUpdate = (() => {
+    try {
+      const p = JSON.parse(sessionStorage.getItem(updateKey));
+      if (typeof p?.version === 'string' && Number.isFinite(p.until) && p.until > Date.now()) return p;
+    } catch {}
+    return null;
+  })();
+  let installTimer, launchTimer, launching;
+  let hostUpdate = { state: 'idle' }, checkingUpdate = false;
+
+  function savePendingUpdate(value) {
+    clearTimeout(installTimer);
+    pendingUpdate = value;
+    try {
+      if (value) sessionStorage.setItem(updateKey, JSON.stringify(value));
+      else sessionStorage.removeItem(updateKey);
+    } catch {}
+  }
+
+  function installedVersion(version, target) {
+    if (!version) return false;
+    const a = version.split('.').map(Number), b = target.split('.').map(Number);
+    for (let i = 0; i < 3; i++) {
+      if (!Number.isInteger(a[i]) || !Number.isInteger(b[i])) return version === target;
+      if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return true;
+  }
 
   function gate(title, text, btn, canRetry = false) {
     retry = canRetry;
@@ -188,6 +243,8 @@
     ready = false;
     clearInterval(statsTimer);
     clearTimeout(connectTimer);
+    clearTimeout(installTimer);
+    clearTimeout(launchTimer);
     pc?.close();
     video.srcObject = null;
     paintControl();
@@ -195,6 +252,13 @@
 
   function connectionFailed(title, text) {
     if (stopped) return;
+    if (pendingUpdate && Date.now() < pendingUpdate.until) {
+      closeConnection();
+      gate('Värden uppdateras', 'Försöker ansluta igen när Windows-appen har startat.', null);
+      setTimeout(() => location.reload(), 4500);
+      return;
+    }
+    if (pendingUpdate) savePendingUpdate(null);
     closeConnection();
     gate(title, text, 'Försök igen', true);
   }
@@ -202,7 +266,7 @@
   function syncConnection() {
     if (stopped) return;
     const state = pc.connectionState;
-    if (state === 'failed' || state === 'closed') {
+    if (state === 'failed' || state === 'closed' || (state === 'disconnected' && pendingUpdate)) {
       connectionFailed('Anslutningen bröts', 'Försök ansluta igen.');
       return;
     }
@@ -211,19 +275,27 @@
     ready = next;
     if (ready) {
       send(['q', S.rate]);
+      if (hostControls) send(['ctx', S.mouse === 'auto']);
       clearTimeout(connectTimer);
-      gate(wasReady ? 'Återansluten' : 'Ansluten', 'Klicka för att börja styra.', 'Ta kontroll');
+      const updated = pendingUpdate && installedVersion(hostVersion, pendingUpdate.version);
+      if (updated) savePendingUpdate(null);
+      const title = updated ? 'Värdappen är uppdaterad' : wasReady ? 'Återansluten' : 'Ansluten';
+      gate(title, updated ? 'Version ' + hostVersion + ' är ansluten.' : 'Klicka för att börja styra.', 'Ta kontroll');
       wasReady = true;
     } else {
       pauseControl();
+      hostGame = false;
+      paintMouseLayout();
       gate('Tappade kontakten', 'Försöker återansluta…', 'Försök igen', true);
     }
     paintControl();
+    paintHostControls();
   }
 
   async function connect(me) {
     dev = await resolveDevice(me);
     if (stopped) return;
+    if (!dev && pendingUpdate) return connectionFailed('Datorn är offline', 'Prova att ansluta igen.');
     if (!dev) return gate('Okänd dator', 'Datorn finns inte på ditt konto och är inte parad i den här webbläsaren.', null);
     if (dev.error) return gate('Logga in igen', dev.error, null);
     $('hostName').textContent = dev.hostName;
@@ -247,8 +319,9 @@
       pc.addTransceiver('audio', { direction: 'recvonly' });
       ctl = pc.createDataChannel('ctl');
       mv = pc.createDataChannel('mv', { ordered: false, maxRetransmits: 0 });
-      ctl.onopen = () => { send(['q', S.rate]); syncConnection(); };
+      ctl.onopen = syncConnection;
       ctl.onclose = () => connectionFailed('Styrningen bröts', 'Försök ansluta igen.');
+      ctl.onmessage = receiveHostControl;
       video.addEventListener('loadedmetadata', syncConnection);
       const ms = new MediaStream();
       pc.ontrack = (e) => {
@@ -265,7 +338,7 @@
       const sealed = await RMCrypto.seal(k, { t: 'offer', sid, sdp: pc.localDescription.sdp, from: RM.browserName() }, hostInbox);
       await RM.post(hostInbox, JSON.stringify({ d: dev.deviceId, c: sealed }));
 
-      const hit = await RM.waitFor([myInbox], 30000);
+      const hit = await RM.waitFor([myInbox], pendingUpdate ? 12000 : 30000);
       if (stopped) return;
       if (!hit) return connectionFailed('Datorn svarar inte', 'Är RemoteMaster igång på datorn och uppkopplad?');
       const m = await RMCrypto.open(k, hit.msg, myInbox);
@@ -274,7 +347,13 @@
         return gate('Nekad', 'Datorn känner inte igen den här webbläsaren. Para om den.', null);
       }
       if (m.t !== 'answer') throw new Error('Oväntat svar');
+      hostVersion = typeof m.version === 'string' ? m.version : undefined;
+      if (pendingUpdate && !installedVersion(hostVersion, pendingUpdate.version)) {
+        return connectionFailed('Uppdateringen är inte klar', 'Prova att ansluta igen.');
+      }
       cumulativeMotion = m.motion === 1;
+      hostControls = m.controls === 1;
+      paintHostControls();
       gate('Hittar vägen till ' + dev.hostName, 'Datorn svarade. Kopplar ihop er…', null);
       await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
       if (stopped) return;
@@ -296,13 +375,14 @@
   const heldKeys = new Set(), heldButtons = new Map();
   let rightClickHeld = false;
   let controlling = false, lockPending = false, lockFailed = false, lockTimer;
+  let resumeOnClick = false;
   let ax = 0, ay = 0, raf = 0, absPending = null;
   let wheelAcc = 0, hwheelAcc = 0;
   let motionEpoch = 0, motionSeq = 0, motionX = 0, motionY = 0;
   let motionTimer, resendTimer, lastMotionSent = -Infinity;
   let trackpadSpeed = 0, lastTrackpadEvent = -Infinity;
   const locked = () => document.pointerLockElement === video;
-  const canControl = () => ready && controlling && (S.mouse === 'desk' || locked());
+  const canControl = () => ready && controlling && (!gameMode() || locked());
   const inHud = (e) => e.target.closest?.('.hud');
   function sendPacket(channel, a) {
     if (channel?.readyState !== 'open') return false;
@@ -348,7 +428,7 @@
 
   video.addEventListener('mousemove', (e) => {
     if (!canControl()) return;
-    if (S.mouse === 'game') {
+    if (gameMode()) {
       const dx = e.movementX, dy = e.movementY;
       let gain = S.sens;
       const now = performance.now();
@@ -374,7 +454,7 @@
   video.addEventListener('mousedown', (e) => {
     if (!canControl()) return;
     e.preventDefault();
-    if (S.mouse === 'desk') {
+    if (!gameMode()) {
       // Klicket och dess position måste levereras i samma ordning.
       absPending = null;
       send(['a', ...contentPoint(e)]);
@@ -390,14 +470,14 @@
     if (!heldButtons.delete(e.button)) return;
     if (!inHud(e)) e.preventDefault();
     if ([...heldButtons.values()].includes(remoteButton)) return;
-    if (S.mouse === 'desk' && e.target === video) {
+    if (!gameMode() && e.target === video) {
       absPending = null;
       send(['a', ...contentPoint(e)]);
     }
     send(['b', remoteButton, 0]);
   });
   video.addEventListener('mouseout', (e) => {
-    if (S.mouse === 'desk' && !e.relatedTarget && heldButtons.size) resetInput();
+    if (!gameMode() && !e.relatedTarget && heldButtons.size) resetInput();
   });
   for (const type of ['contextmenu', 'auxclick', 'dragstart']) {
     video.addEventListener(type, (e) => { if (canControl()) e.preventDefault(); });
@@ -406,7 +486,7 @@
   video.addEventListener('wheel', (e) => {
     if (!canControl()) return;
     e.preventDefault();
-    if (S.mouse === 'desk') {
+    if (!gameMode()) {
       // Windows tar emot hjulsteg om 120, även i mindre delar från precisionshjul.
       const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 120 : 1.2;
       const legacyY = e.wheelDeltaY ?? (e.deltaX ? 0 : e.wheelDelta);
@@ -441,14 +521,14 @@
       if (!e.repeat) togglePanel();
       return;
     }
-    if (e.code === 'Escape' && (controlling || lockPending)) {
+    if (e.code === 'Escape' && (controlling || lockPending || resumeOnClick)) {
       e.preventDefault();
       pauseControl();
       return;
     }
     if (!canControl() || inHud(e)) return;
     e.preventDefault();
-    if (S.mouse === 'game' && S.rightClick && e.code === S.rightClick) { rightClickHeld = true; return; }
+    if (gameMode() && S.rightClick && e.code === S.rightClick) { rightClickHeld = true; return; }
     if (e.code && send(['k', e.code, 1])) heldKeys.add(e.code);
   });
   document.addEventListener('keyup', (e) => {
@@ -480,14 +560,15 @@
     $('controlBtn').textContent = lockPending ? 'Låser musen…' : locked() ? 'Esc pausar styrning' : controlling ? 'Pausa styrning' : 'Ta kontroll';
     $('controlBtn').disabled = lockPending;
     $('deskFallback').hidden = !ready || !lockFailed;
-    $('controlStatus').textContent = lockFailed ? 'Webbläsaren kunde inte låsa musen.' : '';
-    $('controlStatus').hidden = !ready || !lockFailed;
+    $('controlStatus').textContent = lockFailed ? 'Webbläsaren kunde inte låsa musen.' : 'Spel aktivt. Klicka i bilden för att låsa musen.';
+    $('controlStatus').hidden = !ready || (!lockFailed && !resumeOnClick);
     $('startMenuBtn').disabled = $('escBtn').disabled = !ready;
     document.body.classList.toggle('locked', locked());
   }
   function pauseControl() {
     if (controlling) resetInput();
     controlling = false;
+    resumeOnClick = false;
     if (locked()) document.exitPointerLock();
     paintControl();
   }
@@ -502,7 +583,7 @@
   document.addEventListener('pointerlockchange', () => {
     clearTimeout(lockTimer);
     lockPending = false;
-    if (!locked() || !controlling || S.mouse !== 'game') pauseControl();
+    if (!locked() || !controlling || !gameMode()) pauseControl();
     else {
       motionSeq = motionX = motionY = 0;
       if (cumulativeMotion) send(['p', ++motionEpoch]);
@@ -515,13 +596,14 @@
   window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
   function startControl() {
-    if (!ready || stopped || lockPending) return;
+    if (!ready || stopped || lockPending || pendingUpdate) return;
     $('gate').hidden = true;
     togglePanel(false);
     video.focus({ preventScroll: true });
     controlling = true;
+    resumeOnClick = false;
     lockFailed = false;
-    if (S.mouse === 'game' && !locked()) {
+    if (gameMode() && !locked()) {
       lockPending = true;
       lockTimer = setTimeout(lockError, 5000);
       try { video.requestPointerLock()?.catch(lockError); } catch { lockError(); }
@@ -534,6 +616,7 @@
   $('gBtn').addEventListener('click', () => { if (retry) location.reload(); else startControl(); });
   $('controlBtn').addEventListener('click', () => { if (controlling) pauseControl(); else startControl(); });
   $('deskFallback').addEventListener('click', () => { $('segMouse').querySelector('[data-v="desk"]').click(); startControl(); });
+  video.addEventListener('click', () => { if (resumeOnClick) startControl(); });
 
   // ---- Panel ----
   function togglePanel(force) {
@@ -555,8 +638,11 @@
   }
   seg('segMouse', 'mouse', () => {
     lockFailed = false;
-    document.body.classList.toggle('desk', S.mouse === 'desk');
     pauseControl();
+    hostGame = false;
+    paintMouseLayout();
+    paintHostControls();
+    if (ready && hostControls) send(['ctx', S.mouse === 'auto']);
   });
   seg('segPad', 'pad');
   seg('segRate', 'rate', () => send(['q', S.rate]));
@@ -582,12 +668,112 @@
   }
   $('startMenuBtn').addEventListener('click', () => tapKey('MetaLeft'));
   $('escBtn').addEventListener('click', () => tapKey('Escape'));
-  $('endBtn').addEventListener('click', () => { closeConnection(); location.href = '/app'; });
+  $('endBtn').addEventListener('click', () => {
+    if (pendingUpdate) savePendingUpdate(null);
+    closeConnection();
+    location.href = '/app';
+  });
+  $('backToDevices').addEventListener('click', () => { if (pendingUpdate) savePendingUpdate(null); });
+
+  // ---- Värddatorn ----
+  const launchNames = new Map([['roblox', 'Roblox'], ['prism', 'Prism Launcher'], ['steam', 'Steam']]);
+  function paintHostControls() {
+    $('mouseAuto').hidden = !hostControls && S.mouse !== 'auto';
+    $('mouseAuto').disabled = !hostControls;
+    $('autoHint').hidden = S.mouse !== 'auto';
+    $('autoHint').textContent = hostControls
+      ? (gameMode() ? 'Auto använder spelläge.' : 'Auto använder skrivbordsläge. Klicka i bilden när ett spel tar fokus.')
+      : 'Auto kräver en nyare värdapp. Skrivbordsläge används tills dess.';
+    $('launchMenu').hidden = $('hostUpdateMenu').hidden = !hostControls;
+    for (const button of $('launchButtons').querySelectorAll('button')) button.disabled = !ready || !!launching;
+    $('hostUpdateCheck').disabled = !ready || !!pendingUpdate || checkingUpdate ||
+      ['checking', 'downloading', 'ready', 'installing'].includes(hostUpdate.state);
+    $('hostUpdateInstall').hidden = hostUpdate.state !== 'ready';
+    $('hostUpdateInstall').disabled = !ready || !!pendingUpdate;
+    const { state, version } = hostUpdate;
+    $('hostUpdateStatus').textContent = {
+      checking: 'Söker efter uppdatering…',
+      downloading: `Laddar ner version ${version}…`,
+      ready: `Version ${version} är redo att installeras.`,
+      installing: 'Installerar och startar om…',
+      manual: `Version ${version} kräver manuell installation på värddatorn.`,
+      error: 'Kunde inte söka efter uppdatering. Försök igen.'
+    }[state] ?? (checkingUpdate ? 'Söker efter uppdatering…' : (hostVersion ? 'Installerad version ' + hostVersion + '.' : 'Väntar på värdappen…'));
+  }
+
+  function finishLaunch(app, ok) {
+    clearTimeout(launchTimer);
+    launching = null;
+    $('launchStatus').textContent = ok
+      ? 'Startbegäran skickad för ' + launchNames.get(app) + '.'
+      : 'Kunde inte öppna ' + launchNames.get(app) + '. Kontrollera att appen är installerad på värddatorn.';
+    $('launchStatus').hidden = false;
+    paintHostControls();
+  }
+
+  function updateRejected() {
+    savePendingUpdate(null);
+    gate('Kunde inte installera', 'Värden är fortfarande ansluten. Försök igen från menyn.', 'Ta kontroll');
+    paintHostControls();
+  }
+
+  function receiveHostControl(e) {
+    if (stopped || !hostControls) return;
+    let packet;
+    try { packet = JSON.parse(e.data); } catch { return; }
+    if (!Array.isArray(packet)) return;
+    const [type, value, extra] = packet;
+    if (type === 'ctx' && ready && S.mouse === 'auto' && typeof value === 'boolean' && value !== hostGame) {
+      const resume = controlling && value;
+      pauseControl();
+      hostGame = value;
+      resumeOnClick = resume;
+      paintMouseLayout();
+      paintControl();
+    } else if (type === 'launch' && value === launching) {
+      finishLaunch(value, extra === true);
+    } else if (type === 'update' && ['idle', 'checking', 'downloading', 'ready', 'installing', 'manual', 'error'].includes(value)) {
+      const failed = pendingUpdate && hostUpdate.state === 'installing' && value === 'ready';
+      checkingUpdate = false;
+      hostUpdate = { state: value, version: typeof extra === 'string' ? extra : undefined };
+      if (failed && ready) updateRejected();
+    } else if (type === 'update-install' && pendingUpdate?.version === value && extra === false) {
+      updateRejected();
+    }
+    paintHostControls();
+  }
+
+  $('launchButtons').addEventListener('click', (e) => {
+    const app = e.target.closest('button[data-app]')?.dataset.app;
+    if (!ready || launching || !launchNames.has(app) || !send(['launch', app])) return;
+    launching = app;
+    $('launchStatus').textContent = 'Öppnar ' + launchNames.get(app) + '…';
+    $('launchStatus').hidden = false;
+    launchTimer = setTimeout(() => finishLaunch(app, false), 10000);
+    paintHostControls();
+  });
+  $('hostUpdateCheck').addEventListener('click', () => {
+    if (!ready || !send(['update-check'])) return;
+    checkingUpdate = true;
+    paintHostControls();
+  });
+  $('hostUpdateInstall').addEventListener('click', () => {
+    if (!ready || pendingUpdate || hostUpdate.state !== 'ready' || !hostUpdate.version) return;
+    if (!confirm('Installera version ' + hostUpdate.version + '? Anslutningen pausas medan Windows-appen startar om.')) return;
+    if (!send(['update-install', hostUpdate.version])) return;
+    savePendingUpdate({ version: hostUpdate.version, until: Date.now() + 180000 });
+    pauseControl();
+    togglePanel(false);
+    gate('Värden uppdateras', 'Försöker ansluta igen när Windows-appen har startat.', null);
+    installTimer = setTimeout(() => connectionFailed('Värden startade inte om', 'Prova att ansluta igen.'), 12000);
+    paintHostControls();
+  });
+  paintHostControls();
 
   // ---- Statistik ----
   let lastBytes = 0, lastT = 0, lastDecT = 0, lastDecN = 0;
   async function stats() {
-    if (!pc) return;
+    if (!pc || document.hidden) return;
     const r = await pc.getStats();
     let rtt, fps, bytes = 0, w, h, lost = 0, recv = 0, dec = '–', codecId, codec = '–', route = '–', pairId;
     r.forEach((s) => {
@@ -620,7 +806,7 @@
     $('sRoute').textContent = route;
   }
 
-  fetch('/api/me').then(async (r) => {
+  fetch('/api/me', { signal: AbortSignal.timeout(10000) }).then(async (r) => {
     if (r.status === 401) return location.replace('/login');
     if (!r.ok) throw new Error('Servern svarade ' + r.status);
     await connect(await r.json());
