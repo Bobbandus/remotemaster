@@ -40,8 +40,10 @@ http.createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     decorate(req, res, body);
     req.query = Object.fromEntries(url.searchParams);
-    const mod = await import(pathToFileURL(file).href + '?t=' + Date.now());
-    try { await mod.default(req, res); } catch (e) { console.error(e); res.statusCode = 500; res.end('error'); }
+    try {
+      const mod = await import(pathToFileURL(file).href + '?t=' + Date.now());
+      await mod.default(req, res);
+    } catch (e) { console.error(e); res.statusCode = 500; res.end('error'); }
     return;
   }
   let p = decodeURIComponent(url.pathname);

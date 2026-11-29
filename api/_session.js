@@ -33,16 +33,25 @@ export function checkLogin(user, pass) {
   return hit ? { user: hit.user, role: hit.role } : null;
 }
 
+function sign(who, maxAge, kind) {
+  const payload = b64(JSON.stringify({ u: who.user, r: who.role, k: kind, exp: Math.floor(Date.now() / 1000) + maxAge }));
+  return payload + '.' + b64(crypto.createHmac('sha256', key()).update(payload).digest());
+}
+
 export function makeCookie(who) {
-  const payload = b64(JSON.stringify({ u: who.user, r: who.role, exp: Math.floor(Date.now() / 1000) + MAX_AGE }));
-  const sig = b64(crypto.createHmac('sha256', key()).update(payload).digest());
-  return `${COOKIE}=${payload}.${sig}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${MAX_AGE}`;
+  return `${COOKIE}=${sign(who, MAX_AGE, 'web')}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${MAX_AGE}`;
+}
+
+// Token för värdappen (skickas som Authorization: Bearer). Gäller 90 dagar.
+export function makeHostToken(who) {
+  return sign(who, 60 * 60 * 24 * 90, 'host');
 }
 
 export const clearCookie = `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 
 export function readSession(req) {
-  const raw = req.cookies?.[COOKIE];
+  const auth = req.headers?.authorization || '';
+  const raw = auth.startsWith('Bearer ') ? auth.slice(7) : req.cookies?.[COOKIE];
   if (!raw || !raw.includes('.')) return null;
   const [payload, sig] = raw.split('.');
   const want = b64(crypto.createHmac('sha256', key()).update(payload).digest());
@@ -50,6 +59,6 @@ export function readSession(req) {
   try {
     const s = JSON.parse(Buffer.from(payload, 'base64url').toString());
     if (!s.exp || s.exp < Date.now() / 1000) return null;
-    return { user: s.u, role: s.r };
+    return { user: s.u, role: s.r, kind: s.k || 'web' };
   } catch { return null; }
 }

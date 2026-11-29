@@ -29,7 +29,10 @@ jobs:
       - run: npm run dist
       - uses: softprops/action-gh-release@v2
         with:
+          # latest.yml + blockmap behövs för auto-uppdateringen
           files: |
             host/dist/RemoteMaster-Setup-*.exe
+            host/dist/RemoteMaster-Setup-*.exe.blockmap
             host/dist/RemoteMaster-*-portable.exe
+            host/dist/latest.yml
           generate_release_notes: true

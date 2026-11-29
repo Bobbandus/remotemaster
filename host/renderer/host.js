@@ -1,12 +1,32 @@
-// Värdens logik: parning, signalering och WebRTC-strömmen.
+// Värdens logik: inloggning/inkognito, signalering, WebRTC-strömmen och uppdateringsbanner.
 (async () => {
   const $ = (id) => document.getElementById(id);
   const C = globalThis.RMCrypto;
   let cfg = await host.getConfig();
   const SERVER = cfg.server;
-  const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+  const STUN = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const hostInbox = () => 'h:' + cfg.hostId;
+  const authHeaders = () => (cfg.mode === 'account' && cfg.account ? { Authorization: 'Bearer ' + cfg.account.token } : {});
+
+  // ---- Uppdateringsbanner ----
+  function paintUpdate(s) {
+    $('bManual').hidden = s.state !== 'manual';
+    $('bReady').hidden = s.state !== 'ready';
+    if (s.state === 'manual') {
+      $('bManualTxt').textContent = s.reason === 'broken'
+        ? `Version ${s.version} finns. Automatisk uppdatering fungerar inte – uppdatera nu via länken.`
+        : `Version ${s.version} finns – uppdatera nu via länken.`;
+      $('bManualLink').href = s.url || cfg.releases;
+    }
+    if (s.state === 'ready') $('bReadyTxt').textContent = `Version ${s.version} är nedladdad.`;
+  }
+  host.onUpdate(paintUpdate);
+  paintUpdate(await host.getUpdate());
+  $('bReadyBtn').addEventListener('click', () => {
+    if (sess && !confirm('Någon är ansluten. Starta om ändå?')) return;
+    host.installUpdate();
+  });
 
   // ---- Server ----
   async function sget(keys, wait) {
@@ -22,14 +42,86 @@
     });
     if (!r.ok) throw new Error('Servern svarade ' + r.status);
   }
+  async function iceServers() {
+    if (cfg.mode !== 'account') return STUN;
+    try {
+      const r = await fetch(`${SERVER}/api/turn`, { headers: authHeaders(), cache: 'no-store' });
+      return (await r.json()).iceServers || STUN;
+    } catch { return STUN; }
+  }
 
+  let online = false;
   function setStatus(ok, err) {
+    online = ok;
     $('status').className = 'pill ' + (ok ? 'on' : 'off');
     $('statusTxt').textContent = ok ? 'Redo för anslutning' : 'Ingen kontakt med servern';
     $('statusSub').textContent = ok ? (sess ? '' : 'Ingen ansluten just nu') : (err || '');
   }
 
-  // ---- Parningskod (byts var 5:e minut och efter varje parning) ----
+  // ---- Vyer ----
+  function showView() {
+    const loggedOut = !cfg.mode;
+    $('welcome').hidden = !loggedOut;
+    $('shell').hidden = loggedOut;
+    if (loggedOut) { setTimeout(() => $('lUser').focus(), 50); return; }
+    const acct = cfg.mode === 'account';
+    $('acctBox').hidden = !acct;
+    $('pairBox').hidden = acct;
+    $('devBox').hidden = acct && !cfg.devices.length;
+    if (acct) $('acctUser').textContent = cfg.account.user;
+    if (!acct && !pair) newCode();
+    if (acct) heartbeat();
+    renderDevices();
+  }
+
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const user = $('lUser').value.trim(), pass = $('lPass').value;
+    $('lErr').textContent = '';
+    if (!user || !pass) { $('lErr').textContent = 'Fyll i båda fälten.'; return; }
+    $('lGo').disabled = true; $('lGo').textContent = 'Kontrollerar…';
+    try {
+      const r = await fetch(`${SERVER}/api/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user, pass, client: 'host' })
+      });
+      if (r.status === 401) throw new Error('Fel användarnamn eller lösenord.');
+      if (!r.ok) throw new Error('Servern svarade ' + r.status);
+      const j = await r.json();
+      $('lGo').textContent = 'Förbereder krypteringen…';
+      const key = await C.accountKeyHex(j.user, pass);
+      cfg = await host.login({ user: j.user, token: j.token, key });
+      $('lPass').value = '';
+      pair = null;
+      showView();
+    } catch (err) {
+      $('lErr').textContent = err.message || 'Ingen anslutning.';
+    }
+    $('lGo').disabled = false; $('lGo').textContent = 'Logga in';
+  });
+  $('goIncognito').addEventListener('click', async () => { cfg = await host.setConfig({ mode: 'incognito' }); showView(); });
+  $('toLogin').addEventListener('click', async () => { cfg = await host.logout(); pair = null; showView(); });
+  $('logout').addEventListener('click', async () => {
+    try { await fetch(`${SERVER}/api/hosts?hostId=${cfg.hostId}`, { method: 'DELETE', headers: authHeaders() }); } catch {}
+    cfg = await host.logout();
+    showView();
+  });
+
+  // ---- Kontot: pulsslag så webben vet att datorn är online ----
+  let hbTimer = null;
+  async function heartbeat() {
+    clearTimeout(hbTimer);
+    if (cfg.mode !== 'account') return;
+    try {
+      const r = await fetch(`${SERVER}/api/hosts`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ hostId: cfg.hostId, name: cfg.hostName, version: cfg.version, busy: !!sess })
+      });
+      if (r.status === 401) { cfg = await host.logout(); $('lErr').textContent = 'Inloggningen har gått ut. Logga in igen.'; showView(); return; }
+    } catch {}
+    hbTimer = setTimeout(heartbeat, 60000);
+  }
+
+  // ---- Parningskod (inkognito) ----
   let pair = null;
   async function newCode() {
     $('code').textContent = '…';
@@ -39,7 +131,7 @@
     $('code').textContent = code;
   }
   setInterval(() => {
-    if (!pair) return;
+    if (!pair || cfg.mode !== 'incognito') return;
     const left = pair.expires - Date.now();
     if (left <= 0) { newCode(); return; }
     const s = Math.floor(left / 1000);
@@ -49,9 +141,9 @@
 
   // ---- Parade webbläsare ----
   const keyCache = new Map();
-  async function devKey(d) {
-    if (!keyCache.has(d.id)) keyCache.set(d.id, await C.deviceKeys(d.secret));
-    return keyCache.get(d.id);
+  async function keyFor(id, secret) {
+    if (!keyCache.has(id)) keyCache.set(id, await C.deviceKeys(secret));
+    return keyCache.get(id);
   }
   function renderDevices() {
     const box = $('devices');
@@ -77,9 +169,9 @@
       b.addEventListener('click', async () => {
         await host.removeDevice(d.id);
         keyCache.delete(d.id);
-        if (sess && sess.d.id === d.id) endSession();
+        if (sess && sess.who === d.id) endSession();
         cfg = await host.getConfig();
-        renderDevices();
+        showView();
       });
       row.append(t, b);
       box.append(row);
@@ -127,14 +219,15 @@
     }
   }
 
-  async function startSession(d, k, m) {
+  async function startSession(who, name, k, m) {
     endSession();
-    const stream = await capture();
+    const [stream, ICE] = await Promise.all([capture(), iceServers()]);
     const v = stream.getVideoTracks()[0];
     const a = stream.getAudioTracks()[0];
     v.contentHint = 'motion';
     const pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
-    sess = { pc, stream, d, started: Date.now(), state: 'connecting' };
+    sess = { pc, stream, who, name, started: Date.now(), state: 'connecting' };
+    heartbeat();
     await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
     for (const t of pc.getTransceivers()) {
       const kind = t.receiver.track.kind;
@@ -162,6 +255,8 @@
       }
       renderSession();
     };
+    // Kom vi aldrig fram (t.ex. blockerat nät) – släpp skärmen efter en stund.
+    setTimeout(() => { if (sess && sess.pc === pc && pc.connectionState !== 'connected') endSession(); }, 30000);
     await pc.setLocalDescription(await pc.createAnswer());
     await waitIce(pc, 2500);
     await setBitrate(cfg.bitrate);
@@ -178,6 +273,7 @@
     try { s.pc.close(); } catch {}
     host.streaming(false);
     renderSession();
+    heartbeat();
   }
   $('kick').addEventListener('click', endSession);
 
@@ -187,24 +283,27 @@
     $('kick').hidden = !live;
     if (!live) {
       $('sessTitle').textContent = 'Ingen ansluten';
-      $('sessSub').textContent = 'Öppna remotemaster.vercel.app och tryck Anslut.';
+      $('sessSub').textContent = cfg.mode === 'account' ? 'Gå till remotemaster.vercel.app och tryck Anslut.' : 'Para en webbläsare med koden till vänster.';
+      if (online) $('statusSub').textContent = 'Ingen ansluten just nu';
       return;
     }
     const secs = Math.floor((Date.now() - sess.started) / 1000);
-    $('sessTitle').textContent = (sess.state === 'connected' ? 'Ansluten: ' : 'Ansluter: ') + sess.d.name;
-    $('sessSub').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} · krypterad`;
+    $('sessTitle').textContent = (sess.state === 'connected' ? 'Ansluten: ' : 'Ansluter: ') + sess.name;
+    $('sessSub').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} · krypterad end-to-end`;
+    $('statusSub').textContent = '';
   }
   setInterval(() => { if (sess) renderSession(); }, 1000);
 
   // ---- Meddelanden ----
   async function handle(hit) {
-    if (pair && hit.key === pair.k.pairInbox) {
+    if (pair && cfg.mode === 'incognito' && hit.key === pair.k.pairInbox) {
       const p = pair;
       const m = await C.open(p.k, hit.msg, p.k.pairInbox);
       if (m.t !== 'pair') return;
       await host.addDevice({ id: m.deviceId, secret: m.secret, name: m.name });
       cfg = await host.getConfig();
       renderDevices();
+      $('devBox').hidden = false;
       await spost(p.k.replyInbox, await C.seal(p.k, { t: 'paired', hostId: cfg.hostId, hostName: cfg.hostName }, p.k.replyInbox));
       newCode();
       return;
@@ -212,22 +311,32 @@
     if (hit.key === hostInbox()) {
       let env;
       try { env = JSON.parse(hit.msg); } catch { return; }
-      const d = cfg.devices.find((x) => x.id === env.d);
-      if (!d) return;
-      const k = await devKey(d);
-      const m = await C.open(k, env.c, hostInbox());
+      let k, who, name;
+      if (env.d === 'acct') {
+        if (cfg.mode !== 'account') return;
+        k = await keyFor('acct:' + cfg.account.user, cfg.account.key);
+        who = 'acct';
+      } else {
+        const d = cfg.devices.find((x) => x.id === env.d);
+        if (!d) return;
+        k = await keyFor(d.id, d.secret);
+        who = d.id;
+        name = d.name;
+      }
+      const m = await C.open(k, env.c, hostInbox()); // fel nyckel = kastar = ignoreras
       if (m.t !== 'offer' || !/^[0-9a-f]{32}$/.test(m.sid) || seen.has(m.sid)) return;
       seen.add(m.sid);
-      await startSession(d, k, m);
+      await startSession(who, name || String(m.from || 'Webbläsare').slice(0, 60), k, m);
     }
   }
 
   async function loop() {
     let first = true;
     for (;;) {
+      if (!cfg.mode) { await sleep(1000); continue; }
       try {
         const keys = [hostInbox()];
-        if (pair) keys.push(pair.k.pairInbox);
+        if (pair && cfg.mode === 'incognito') keys.push(pair.k.pairInbox);
         const hit = await sget(keys, first ? 0 : 20);
         first = false;
         setStatus(true);
@@ -242,15 +351,14 @@
   // ---- Inställningar ----
   $('hostName').value = cfg.hostName;
   $('hostName').addEventListener('change', async (e) => {
-    await host.setConfig({ hostName: e.target.value.trim() });
-    cfg = await host.getConfig();
+    cfg = await host.setConfig({ hostName: e.target.value.trim() });
     e.target.value = cfg.hostName;
+    heartbeat();
   });
   const paintFps = () => $('fps').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.v === cfg.fps)));
   $('fps').addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    await host.setConfig({ fps: +b.dataset.v });
-    cfg = await host.getConfig();
+    cfg = await host.setConfig({ fps: +b.dataset.v });
     paintFps();
   });
   paintFps();
@@ -258,8 +366,7 @@
   $('brV').textContent = $('br').value + ' Mbit/s';
   $('br').addEventListener('input', (e) => { $('brV').textContent = e.target.value + ' Mbit/s'; });
   $('br').addEventListener('change', async (e) => {
-    await host.setConfig({ bitrate: +e.target.value * 1000 });
-    cfg = await host.getConfig();
+    cfg = await host.setConfig({ bitrate: +e.target.value * 1000 });
     setBitrate(cfg.bitrate);
   });
   const paintAuto = (on) => $('auto').setAttribute('aria-checked', String(on));
@@ -267,8 +374,7 @@
   $('auto').addEventListener('click', async () => paintAuto(await host.setAutostart($('auto').getAttribute('aria-checked') !== 'true')));
   $('foot').textContent = `Version ${cfg.version} · ${SERVER.replace(/^https?:\/\//, '')}`;
 
-  renderDevices();
+  showView();
   renderSession();
-  await newCode();
   loop();
 })();

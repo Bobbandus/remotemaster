@@ -1,7 +1,7 @@
 {
   "name": "remotemaster-host",
   "productName": "RemoteMaster",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "RemoteMaster värd: delar skärmen och tar emot styrning",
   "author": "Bobbandus",
@@ -25,6 +25,13 @@
       "renderer/**",
       "build/icon.png"
     ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Bobbandus",
+        "repo": "remotemaster"
+      }
+    ],
     "asarUnpack": [
       "node_modules/koffi/**"
     ],
@@ -44,6 +51,7 @@
     }
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "koffi": "^3.3.8"
   },
   "devDependencies": {

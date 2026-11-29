@@ -42,5 +42,25 @@
     return os ? `${b} på ${os}` : b;
   }
 
-  g.RM = { devices, saveDevices, post, get, waitFor, browserName };
+  function account() {
+    try { return JSON.parse(localStorage.getItem('rm.acct')); } catch { return null; }
+  }
+  async function hosts() {
+    const r = await fetch('/api/hosts', { cache: 'no-store' });
+    if (!r.ok) fail(r);
+    return (await r.json()).hosts || [];
+  }
+  async function removeHost(hostId) {
+    await fetch('/api/hosts?hostId=' + encodeURIComponent(hostId), { method: 'DELETE' });
+  }
+  async function iceServers() {
+    try { return (await (await fetch('/api/turn', { cache: 'no-store' })).json()).iceServers; }
+    catch { return [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }]; }
+  }
+  async function logout() {
+    try { localStorage.removeItem('rm.acct'); } catch {}
+    await fetch('/api/logout', { method: 'POST' });
+  }
+
+  g.RM = { devices, saveDevices, post, get, waitFor, browserName, account, hosts, removeHost, iceServers, logout };
 })(globalThis);

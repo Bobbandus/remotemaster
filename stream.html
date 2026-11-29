@@ -113,8 +113,22 @@
   const $ = (id) => document.getElementById(id);
   const video = $('v');
   const hostId = new URLSearchParams(location.search).get('h');
-  const dev = RM.devices().find((d) => d.hostId === hostId);
-  const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+  let dev = null; // { hostName, secret, deviceId }
+
+  // Datorn kan finnas på kontot (kontonyckel) eller vara parad med kod (inkognito).
+  async function resolveDevice(me) {
+    const acct = RM.account();
+    let hosts = [];
+    try { hosts = await RM.hosts(); } catch {}
+    const h = hosts.find((x) => x.hostId === hostId);
+    if (h) {
+      if (!acct || acct.user !== me.user.toLowerCase()) return { error: 'Logga ut och in igen på webben, så kan den här webbläsaren ansluta till datorerna på ditt konto.' };
+      return { hostName: h.name, secret: acct.key, deviceId: 'acct', online: h.online };
+    }
+    const p = RM.devices().find((d) => d.hostId === hostId);
+    if (p) return { hostName: p.hostName, secret: p.secret, deviceId: p.deviceId, online: true };
+    return null;
+  }
 
   // ---- Inställningar (sparas per webbläsare) ----
   const S = Object.assign({ mouse: 'game', pad: 'pad', sens: 1, rate: 20000 },
@@ -137,15 +151,19 @@
     p.addEventListener('icegatheringstatechange', () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
   });
 
-  async function connect() {
-    if (!dev) return gate('Okänd dator', 'Den här datorn är inte parad i den här webbläsaren.', null);
+  async function connect(me) {
+    dev = await resolveDevice(me);
+    if (!dev) return gate('Okänd dator', 'Datorn finns inte på ditt konto och är inte parad i den här webbläsaren.', null);
+    if (dev.error) return gate('Logga in igen', dev.error, null);
     $('hostName').textContent = dev.hostName;
     document.title = 'RemoteMaster · ' + dev.hostName;
-    gate('Ansluter till ' + dev.hostName, 'Krypterar och hittar vägen till datorn.', null);
+    if (!dev.online) gate(dev.hostName + ' är offline', 'Starta RemoteMaster på datorn. Försöker ändå…', null);
+    else gate('Ansluter till ' + dev.hostName, 'Krypterar och hittar vägen till datorn.', null);
     try {
       const k = await RMCrypto.deviceKeys(dev.secret);
       const sid = RMCrypto.randHex(16);
-      const hostInbox = 'h:' + dev.hostId, myInbox = 's:' + sid;
+      const hostInbox = 'h:' + hostId, myInbox = 's:' + sid;
+      const ICE = await RM.iceServers();
 
       pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
       const vt = pc.addTransceiver('video', { direction: 'recvonly' });
@@ -174,7 +192,7 @@
 
       await pc.setLocalDescription(await pc.createOffer());
       await waitIce(pc, 2500);
-      const sealed = await RMCrypto.seal(k, { t: 'offer', sid, sdp: pc.localDescription.sdp }, hostInbox);
+      const sealed = await RMCrypto.seal(k, { t: 'offer', sid, sdp: pc.localDescription.sdp, from: RM.browserName() }, hostInbox);
       await RM.post(hostInbox, JSON.stringify({ d: dev.deviceId, c: sealed }));
 
       const hit = await RM.waitFor([myInbox], 30000);
@@ -183,6 +201,15 @@
       if (m.t === 'deny') return gate('Nekad', 'Datorn känner inte igen den här webbläsaren. Para om den.', null);
       if (m.t !== 'answer') throw new Error('Oväntat svar');
       await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
+      gate('Hittar vägen till ' + dev.hostName, 'Datorn svarade. Kopplar ihop er direkt…', null);
+      const relay = ICE.some((s) => [].concat(s.urls).some((u) => String(u).startsWith('turn')));
+      setTimeout(() => {
+        if (!connected && pc.connectionState !== 'connected') {
+          gate('Hittar ingen väg till datorn', relay
+            ? 'Inte ens via relä. Kontrollera att datorn har internet och försök igen.'
+            : 'Nätet (t.ex. mobilens hotspot eller skolans wifi) blockerar direktanslutning, och servern har inget relä inställt än.', 'Försök igen');
+        }
+      }, 15000);
       statsTimer = setInterval(stats, 1000);
     } catch (e) {
       gate('Något gick fel', e.message || String(e), 'Försök igen');
@@ -360,7 +387,7 @@
     $('sRoute').textContent = route;
   }
 
-  fetch('/api/me').then((r) => { if (!r.ok) location.replace('/login'); else connect(); });
+  fetch('/api/me').then(async (r) => { if (!r.ok) location.replace('/login'); else connect(await r.json()); });
 })();
 </script>
 </body>

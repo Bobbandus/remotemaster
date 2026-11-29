@@ -51,6 +51,28 @@ export async function push(key, val, ttlSec) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Hashar (används för kontots datorlista).
+export async function hset(key, field, val) {
+  if (redis) return call('', ['HSET', key, field, val]);
+  const h = mem.hashes || (mem.hashes = new Map());
+  const m = h.get(key) || new Map();
+  m.set(field, val);
+  h.set(key, m);
+}
+export async function hgetall(key) {
+  if (redis) {
+    const arr = (await call('', ['HGETALL', key])) || [];
+    const out = {};
+    for (let i = 0; i < arr.length; i += 2) out[arr[i]] = arr[i + 1];
+    return out;
+  }
+  return Object.fromEntries((mem.hashes && mem.hashes.get(key)) || []);
+}
+export async function hdel(key, field) {
+  if (redis) return call('', ['HDEL', key, field]);
+  mem.hashes && mem.hashes.get(key) && mem.hashes.get(key).delete(field);
+}
+
 export async function popWait(keys, waitSec) {
   if (redis) {
     if (waitSec > 0) {

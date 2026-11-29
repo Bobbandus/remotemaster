@@ -73,5 +73,14 @@
     return o;
   }
 
-  g.RMCrypto = { newPairCode, normCode, pairKeys, deviceKeys, seal, open, hex, randHex: (n) => hex(rand(n)) };
+  // Kontonyckel: härleds från lösenordet i webbläsaren/värden. Servern får aldrig nyckeln,
+  // så bara den som kan lösenordet kan läsa eller skapa anslutningar till kontots datorer.
+  async function accountKeyHex(user, pass) {
+    const pb = await subtle.importKey('raw', te.encode(String(pass)), 'PBKDF2', false, ['deriveBits']);
+    const bits = await subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt: te.encode('rm-acct-v1:' + String(user).toLowerCase()), iterations: 250000 }, pb, 256);
+    return hex(bits);
+  }
+
+  g.RMCrypto = { newPairCode, normCode, pairKeys, deviceKeys, accountKeyHex, seal, open, hex, randHex: (n) => hex(rand(n)) };
 })(globalThis);

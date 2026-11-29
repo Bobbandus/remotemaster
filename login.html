@@ -49,6 +49,7 @@
     <p class="err" id="err" role="alert"></p>
   </form>
 </main>
+<script src="/assets/rm-crypto.js"></script>
 <script>
   fetch('/api/me').then((r) => { if (r.ok) location.replace('/app'); });
   const f = document.getElementById('f'), go = document.getElementById('go'), err = document.getElementById('err');
@@ -61,7 +62,15 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ user: f.user.value.trim(), pass: f.pass.value })
       });
-      if (r.ok) return location.replace('/app');
+      if (r.ok) {
+        // Kontonyckeln räknas fram här i webbläsaren och skickas aldrig till servern.
+        go.textContent = 'Förbereder krypteringen…';
+        const me = await r.json();
+        try {
+          localStorage.setItem('rm.acct', JSON.stringify({ user: me.user.toLowerCase(), key: await RMCrypto.accountKeyHex(me.user, f.pass.value) }));
+        } catch {}
+        return location.replace('/app');
+      }
       err.textContent = r.status === 401 ? 'Fel användarnamn eller lösenord.' : 'Något gick fel på servern.';
     } catch { err.textContent = 'Ingen anslutning.'; }
     go.disabled = false; go.textContent = 'Logga in';
