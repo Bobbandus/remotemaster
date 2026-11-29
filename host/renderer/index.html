@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src https://remotemaster.vercel.app http://localhost:*">
+<title>RemoteMaster</title>
+<style>
+  @font-face { font-family: "Latent"; src: url("fonts/Latent-Regular.woff2") format("woff2"); font-weight: 400; }
+  @font-face { font-family: "Latent"; src: url("fonts/Latent-Medium.woff2") format("woff2"); font-weight: 500; }
+  @font-face { font-family: "Latent"; src: url("fonts/Latent-Bold.woff2") format("woff2"); font-weight: 700; }
+  :root { --bg:#0C0C0E; --surface:#131316; --line:#222226; --text:#F2F2F4; --muted:#A3A3AC; --faint:#8E8E97; --accent:#FF6B2C; --ok:#7EE29A; --err:#FF8A80; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font-family: "Latent", system-ui, sans-serif; -webkit-font-smoothing: antialiased; display: flex; user-select: none; }
+  button, input { font: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  aside { width: 380px; flex-shrink: 0; padding: 36px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 30px; overflow-y: auto; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; }
+  .pill { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 99px; font-size: 13px; font-weight: 500; background: #1C1C21; color: var(--muted); }
+  .pill.on { background: #17271C; color: var(--ok); }
+  .pill.off { background: #2A1716; color: var(--err); }
+  .pill i { width: 7px; height: 7px; border-radius: 99px; background: currentColor; }
+  .sub { font-size: 14px; color: var(--muted); }
+  .lbl { font-size: 13px; color: var(--faint); }
+  .code { font-size: 34px; white-space: nowrap; font-weight: 700; letter-spacing: 0.04em; user-select: text; font-variant-numeric: tabular-nums; }
+  .ghost { height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid #2E2E34; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .ghost:hover { color: var(--text); }
+  .devices { display: flex; flex-direction: column; }
+  .dev { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .dev small { display: block; font-size: 12px; color: var(--faint); }
+  main { flex: 1; min-width: 0; padding: 36px 44px; display: flex; flex-direction: column; gap: 28px; overflow-y: auto; }
+  h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+  .session { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 20px 22px; display: flex; align-items: center; gap: 16px; }
+  .session .txt { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+  .session b { font-size: 17px; }
+  .session.live { border-color: #3A2A22; }
+  .field { display: flex; flex-direction: column; gap: 10px; }
+  .field > span:first-child { font-size: 15px; font-weight: 500; }
+  .field .hint { font-size: 13px; color: var(--faint); }
+  .text { height: 44px; padding: 0 12px; border-radius: 9px; border: 1px solid #2E2E34; background: var(--surface); color: var(--text); font-size: 15px; max-width: 360px; }
+  .seg { display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: #16161A; align-self: flex-start; }
+  .seg button { height: 38px; padding: 0 16px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 500; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: #F2F2F4; color: var(--bg); }
+  .rangeRow { display: flex; justify-content: space-between; }
+  input[type=range] { width: 100%; max-width: 520px; accent-color: var(--accent); }
+  .toggleRow { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 64px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); max-width: 620px; }
+  .switch { width: 48px; height: 28px; border-radius: 99px; border: 0; padding: 3px; cursor: pointer; display: flex; background: #2E2E34; justify-content: flex-start; }
+  .switch span { width: 22px; height: 22px; border-radius: 99px; background: var(--muted); }
+  .switch[aria-checked="true"] { background: var(--accent); justify-content: flex-end; }
+  .switch[aria-checked="true"] span { background: var(--bg); }
+  .foot { margin-top: auto; font-size: 12px; color: #5C5C64; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand"><img src="logo.svg" width="30" height="30" alt="">RemoteMaster</div>
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <span class="pill" id="status"><i></i><span id="statusTxt">Ansluter till servern…</span></span>
+    <span class="sub" id="statusSub"></span>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:10px">
+    <span class="lbl">Parningskod för en ny webbläsare</span>
+    <span class="code" id="code">…</span>
+    <span class="lbl" id="codeExp"></span>
+    <div><button class="ghost" id="newCode" type="button">Ny kod</button></div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <span class="lbl">Parade webbläsare</span>
+    <div class="devices" id="devices"></div>
+  </div>
+  <span class="foot" id="foot"></span>
+</aside>
+<main>
+  <h1>Värd</h1>
+  <section class="session" id="session" aria-live="polite">
+    <div class="txt"><b id="sessTitle">Ingen ansluten</b><span class="sub" id="sessSub">Öppna remotemaster.vercel.app och tryck Anslut.</span></div>
+    <button class="ghost" id="kick" type="button" hidden>Koppla från</button>
+  </section>
+
+  <label class="field"><span>Datorns namn</span>
+    <input class="text" id="hostName" maxlength="40">
+    <span class="hint">Visas i webbläsaren när du parar.</span>
+  </label>
+
+  <div class="field"><span>Bildfrekvens</span>
+    <div class="seg" id="fps">
+      <button type="button" data-v="30">30</button><button type="button" data-v="60">60</button><button type="button" data-v="120">120</button>
+    </div>
+  </div>
+
+  <div class="field">
+    <div class="rangeRow"><label for="br" style="font-size:15px;font-weight:500">Max bitrate</label><span id="brV"></span></div>
+    <input id="br" type="range" min="5" max="80" step="1">
+    <span class="hint">Webbläsaren kan be om lägre. WebRTC sänker också automatiskt när nätet blir sämre.</span>
+  </div>
+
+  <div class="toggleRow">
+    <div style="display:flex;flex-direction:column;gap:3px"><span style="font-size:15px">Starta med Windows</span><span class="hint" style="font-size:13px;color:var(--faint)">Värden körs från inloggning</span></div>
+    <button class="switch" id="auto" type="button" role="switch" aria-checked="false" aria-label="Starta med Windows"><span></span></button>
+  </div>
+</main>
+<script src="rm-crypto.js"></script>
+<script src="host.js"></script>
+</body>
+</html>

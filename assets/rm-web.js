@@ -1,0 +1,46 @@
+// Webbläsarens hjälpfunktioner: parade datorer (lokalt i webbläsaren) och signalering.
+(function (g) {
+  const LS = 'rm.devices';
+  function devices() {
+    try { return JSON.parse(localStorage.getItem(LS)) || []; } catch { return []; }
+  }
+  function saveDevices(d) {
+    try { localStorage.setItem(LS, JSON.stringify(d)); } catch { /* privat läge */ }
+  }
+
+  function fail(r) {
+    if (r.status === 401) throw new Error('Du är utloggad. Logga in igen.');
+    if (r.status === 503) throw new Error('Servern saknar databas för signalering ännu.');
+    throw new Error('Servern svarade ' + r.status);
+  }
+  async function post(to, msg) {
+    const r = await fetch('/api/signal', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, msg })
+    });
+    if (!r.ok) fail(r);
+  }
+  async function get(keys, wait) {
+    const r = await fetch('/api/signal?keys=' + keys.join(',') + '&wait=' + wait, { cache: 'no-store' });
+    if (!r.ok) fail(r);
+    const j = await r.json();
+    return j.key ? j : null;
+  }
+  async function waitFor(keys, ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const left = Math.ceil((end - Date.now()) / 1000);
+      const hit = await get(keys, Math.min(20, Math.max(1, left)));
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function browserName() {
+    const ua = navigator.userAgent;
+    const b = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Webbläsare';
+    const os = /CrOS/.test(ua) ? 'ChromeOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Linux/.test(ua) ? 'Linux' : '';
+    return os ? `${b} på ${os}` : b;
+  }
+
+  g.RM = { devices, saveDevices, post, get, waitFor, browserName };
+})(globalThis);

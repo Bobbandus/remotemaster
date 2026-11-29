@@ -1,5 +1,8 @@
 {
   "cleanUrls": true,
+  "functions": {
+    "api/signal.js": { "maxDuration": 30 }
+  },
   "headers": [
     {
       "source": "/(.*)",

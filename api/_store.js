@@ -1,0 +1,72 @@
+// Kortlivade köer för signalering. Upstash Redis i produktion, minnet vid lokal utveckling.
+const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+const redis = !!(URL_ && TOKEN);
+
+// På Vercel finns flera instanser, så minnet duger inte där.
+export const storeReady = () => redis || !process.env.VERCEL;
+
+async function call(path, body) {
+  const r = await fetch(URL_ + path, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json();
+  if (Array.isArray(j)) { for (const x of j) if (x.error) throw new Error(x.error); return j.map((x) => x.result); }
+  if (j.error) throw new Error(j.error);
+  return j.result;
+}
+
+const mem = globalThis.__rmMem || (globalThis.__rmMem = { lists: new Map(), waiters: new Set() });
+function takeMem(keys) {
+  for (const k of keys) {
+    const l = mem.lists.get(k);
+    while (l && l.length) {
+      const it = l.shift();
+      if (it.exp > Date.now()) return { key: k, msg: it.val };
+    }
+  }
+  return null;
+}
+
+export async function push(key, val, ttlSec) {
+  if (redis) { await call('/pipeline', [['RPUSH', key, val], ['EXPIRE', key, String(ttlSec)]]); return; }
+  const l = mem.lists.get(key) || [];
+  l.push({ val, exp: Date.now() + ttlSec * 1000 });
+  mem.lists.set(key, l);
+  for (const w of [...mem.waiters]) {
+    if (!w.keys.includes(key)) continue;
+    const hit = takeMem(w.keys);
+    if (hit) { mem.waiters.delete(w); w.resolve(hit); }
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function popWait(keys, waitSec) {
+  if (redis) {
+    if (waitSec > 0) {
+      try {
+        const r = await call('', ['BLPOP', ...keys, String(waitSec)]);
+        return r ? { key: r[0], msg: r[1] } : null;
+      } catch { /* blockerande kommandon stöds inte: fall tillbaka till polling nedan */ }
+    }
+    const end = Date.now() + waitSec * 1000;
+    do {
+      for (const k of keys) {
+        const v = await call('', ['LPOP', k]);
+        if (v) return { key: k, msg: v };
+      }
+      if (Date.now() < end) await sleep(1500);
+    } while (Date.now() < end);
+    return null;
+  }
+  const now = takeMem(keys);
+  if (now || !waitSec) return now;
+  return new Promise((resolve) => {
+    const w = { keys, resolve };
+    mem.waiters.add(w);
+    setTimeout(() => { if (mem.waiters.delete(w)) resolve(null); }, waitSec * 1000);
+  });
+}

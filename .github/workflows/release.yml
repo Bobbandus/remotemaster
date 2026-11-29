@@ -1,0 +1,35 @@
+name: Release värdappen
+
+# Bygger RemoteMaster.exe när du pushar en tagg, t.ex.:
+#   git tag v0.1.0 && git push origin v0.1.0
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - name: Sätt version från taggen
+        shell: bash
+        run: npm version --no-git-tag-version "${GITHUB_REF_NAME#v}" --allow-same-version
+      - run: npm ci
+      - run: npm run dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            host/dist/RemoteMaster-Setup-*.exe
+            host/dist/RemoteMaster-*-portable.exe
+          generate_release_notes: true

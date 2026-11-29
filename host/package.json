@@ -1,0 +1,53 @@
+{
+  "name": "remotemaster-host",
+  "productName": "RemoteMaster",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RemoteMaster värd: delar skärmen och tar emot styrning",
+  "author": "Bobbandus",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "sync": "node -e \"require('fs').copyFileSync('../assets/rm-crypto.js','renderer/rm-crypto.js')\"",
+    "dist": "npm run sync && electron-builder --win nsis portable --publish never"
+  },
+  "build": {
+    "appId": "app.remotemaster.host",
+    "productName": "RemoteMaster",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "input.js",
+      "keymap.js",
+      "renderer/**",
+      "build/icon.png"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "artifactName": "RemoteMaster-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "RemoteMaster-${version}-portable.${ext}"
+    }
+  },
+  "dependencies": {
+    "koffi": "^3.3.8"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  }
+}
