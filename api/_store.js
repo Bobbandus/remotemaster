@@ -1,6 +1,13 @@
 // Kortlivade köer för signalering. Upstash Redis i produktion, minnet vid lokal utveckling.
-const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+// Vercels integration döper variablerna efter valt prefix (KV_, STORAGE_ …), så leta upp dem.
+function findEnv(suffix) {
+  const pref = ['KV_' + suffix, 'UPSTASH_REDIS_' + suffix];
+  for (const k of pref) if (process.env[k]) return process.env[k];
+  const k = Object.keys(process.env).find((n) => n.endsWith('_' + suffix) && !n.includes('READ_ONLY'));
+  return k ? process.env[k] : undefined;
+}
+const URL_ = findEnv('REST_API_URL') || findEnv('REST_URL');
+const TOKEN = findEnv('REST_API_TOKEN') || findEnv('REST_TOKEN');
 const redis = !!(URL_ && TOKEN);
 
 // På Vercel finns flera instanser, så minnet duger inte där.
