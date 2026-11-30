@@ -274,8 +274,12 @@
     return session.bitrateUpdate;
   }
 
+  // Ett IPC-anrop som aldrig svarar får inte låsa sessionen för evigt.
+  const withTimeout = (p, ms, fallback) => Promise.race([p, new Promise((res, rej) => setTimeout(
+    () => (fallback === undefined ? rej(new Error('Värden svarade inte i tid')) : res(fallback)), ms))]);
+
   async function capture() {
-    const src = await host.screenSource();
+    const src = await withTimeout(host.screenSource(), 10000);
     const desktop = { chromeMediaSource: 'desktop', chromeMediaSourceId: src.id };
     const limits = { ...desktop, maxWidth: src.width, maxHeight: src.height, maxFrameRate: cfg.fps };
     const native = { mandatory: { ...limits, minWidth: src.width, minHeight: src.height } };
@@ -299,7 +303,7 @@
     const publish = async () => {
       if (busy || sess !== session || session.pc.connectionState !== 'connected') return;
       busy = true;
-      const game = await host.gameForeground().catch(() => false);
+      const game = await withTimeout(host.gameForeground().catch(() => false), 1500, false);
       busy = false;
       if (sess !== session || session.gameRevision !== revision || game === previous) return;
       previous = game;

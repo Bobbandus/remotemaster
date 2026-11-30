@@ -650,8 +650,24 @@
       paintControl(); // skrivbordsläget behöver inget muslås: fortsätt styra
     } else pauseControl();
   });
-  window.addEventListener('blur', pauseControl);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) pauseControl(); });
+  // Minimerad webbläsare / byte av fönster: pausa, och ge en tydlig väg tillbaka.
+  let pausedByLeaving = false;
+  function leave() {
+    if (controlling || lockPending) pausedByLeaving = true;
+    pauseControl();
+  }
+  function comeBack() {
+    if (document.hidden) return;
+    // Bröts anslutningen medan fliken var dold (timers bromsas då): återanslut direkt.
+    if (autoRetrying || (stopped && retry)) { location.reload(); return; }
+    if (ready && pausedByLeaving && !controlling && $('gate').hidden) {
+      gate('Välkommen tillbaka', 'Styrningen pausades när du lämnade fönstret. Klicka för att fortsätta.', 'Fortsätt styra');
+    }
+    pausedByLeaving = false;
+  }
+  window.addEventListener('blur', leave);
+  window.addEventListener('focus', comeBack);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else comeBack(); });
   window.addEventListener('pagehide', closeConnection);
   window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 

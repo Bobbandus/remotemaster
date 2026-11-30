@@ -35,7 +35,10 @@ function windowApi() {
   api = {
     foreground: user32.func('void * __stdcall GetForegroundWindow()'),
     pid: user32.func('uint32_t __stdcall GetWindowThreadProcessId(void *window, _Out_ uint32_t *pid)'),
-    title: user32.func('int __stdcall GetWindowTextW(void *window, _Out_ uint16_t *text, int size)'),
+    // InternalGetWindowText läser titeln direkt utan att skicka WM_GETTEXT till fönstret.
+    // GetWindowTextW väntar på fönstret, och om t.ex. Minecraft hänger sig en stund fryser
+    // då hela värdens huvudtråd (ingen input, inga nya sessioner).
+    title: user32.func('int __stdcall InternalGetWindowText(void *window, _Out_ uint16_t *text, int size)'),
     open: kernel.func('void * __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)'),
     image: kernel.func('int __stdcall QueryFullProcessImageNameW(void *process, uint32_t flags, _Out_ uint16_t *text, _Inout_ uint32_t *size)'),
     close: kernel.func('int __stdcall CloseHandle(void *handle)')

@@ -12,7 +12,53 @@ const RELEASES = 'https://github.com/Bobbandus/remotemaster/releases/latest';
 // Egen profil för tester så de inte blandas med den riktiga installationen.
 if (process.env.RM_USERDATA) app.setPath('userData', process.env.RM_USERDATA);
 
+// Låt aldrig Chromium strypa värden när fönstret är minimerat, dolt eller täckt.
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+
+// Windows 11 stryper processer vars fönster är minimerade (EcoQoS / "effektivitetsläge").
+// Då levererades input först när fönstret återställdes. Stäng av det för värden.
+function disablePowerThrottling(pid) {
+  if (process.platform !== 'win32') return;
+  try {
+    const koffi = require('koffi');
+    const k32 = koffi.load('kernel32.dll');
+    const State = koffi.struct('PROCESS_POWER_THROTTLING_STATE', { Version: 'uint32', ControlMask: 'uint32', StateMask: 'uint32' });
+    const OpenProcess = k32.func('void * __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)');
+    const SetInfo = k32.func('int __stdcall SetProcessInformation(void *h, int cls, _In_ PROCESS_POWER_THROTTLING_STATE *info, uint32_t size)');
+    const Close = k32.func('int __stdcall CloseHandle(void *h)');
+    const h = OpenProcess(0x0200 /* PROCESS_SET_INFORMATION */, 0, pid);
+    if (!h) return;
+    // ControlMask = EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, StateMask = 0 => aldrig strypt
+    SetInfo(h, 4 /* ProcessPowerThrottling */, { Version: 1, ControlMask: 0x1 | 0x4, StateMask: 0 }, 12);
+    Close(h);
+  } catch {}
+}
+disablePowerThrottling(process.pid);
+app.on('web-contents-created', (_e, wc) => {
+  // Även renderaren (där WebRTC och input-kanalen körs) ska slippa strypning.
+  const apply = () => { try { disablePowerThrottling(wc.getOSProcessId()); } catch {} };
+  wc.on('did-finish-load', apply);
+  wc.on('render-process-gone', () => setTimeout(apply, 2000));
+});
+
+// Diagnoslogg (host.log): skriver om huvudtråden har stått still, så vi ser frysningar i efterhand.
+function hostLog(...a) {
+  try {
+    const p = path.join(app.getPath('userData'), 'host.log');
+    if (fs.existsSync(p) && fs.statSync(p).size > 512 * 1024) fs.renameSync(p, p + '.old');
+    fs.appendFileSync(p, `${new Date().toISOString()} ${a.join(' ')}\n`);
+  } catch {}
+}
+let lastBeat = Date.now();
+setInterval(() => {
+  const gap = Date.now() - lastBeat;
+  if (gap > 15000) hostLog('VARNING huvudtråden stod still i', Math.round(gap / 1000), 's');
+  lastBeat = Date.now();
+}, 5000);
 
 // ---- Konfiguration (hemligheter krypteras med Windows DPAPI via safeStorage) ----
 const cfgPath = () => path.join(app.getPath('userData'), 'config.json');
@@ -73,6 +119,11 @@ function createWindow() {
     }
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // Tappar renderaren livet (krasch, minnesbrist) laddas den om, så värden aldrig blir kvar död.
+  win.webContents.on('render-process-gone', (_e, d) => {
+    hostLog('Renderaren dog:', d.reason, '- laddar om');
+    setTimeout(() => { if (!win.isDestroyed()) win.reload(); }, 1500);
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) shell.openExternal(url);
     return { action: 'deny' };
@@ -80,6 +131,23 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.on('render-process-gone', () => setStreaming(false));
   win.webContents.on('destroyed', () => setStreaming(false));
+  // Minimeras fönstret under en session lägger vi det längst bak i stället. Ett minimerat
+  // fönster "sövs" av Windows, och då fryser bilden tills någon rör musen vid datorn.
+  win.on('minimize', () => {
+    if (blocker == null || process.platform !== 'win32') return;
+    hostLog('Fönstret minimerades under session: läggs bakom andra fönster i stället');
+    try {
+      const koffi = require('koffi');
+      const u32 = koffi.load('user32.dll');
+      const ShowWindow = u32.func('int __stdcall ShowWindow(intptr_t h, int cmd)');
+      const SetWindowPos = u32.func('int __stdcall SetWindowPos(intptr_t h, intptr_t after, int x, int y, int cx, int cy, uint32_t flags)');
+      const buf = win.getNativeWindowHandle();
+      const hwnd = Number(buf.length >= 8 ? buf.readBigUInt64LE() : buf.readUInt32LE());
+      ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE: återställ utan att ta fokus
+      SetWindowPos(hwnd, 1 /* HWND_BOTTOM */, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); // NOSIZE|NOMOVE|NOACTIVATE
+    } catch (e) { hostLog('Kunde inte lägga fönstret bakåt:', e.message); }
+  });
+
   // Stäng = göm vid klockan. Värden fortsätter så du inte blir utkastad.
   win.on('close', (e) => {
     if (quitting) return;
@@ -135,8 +203,12 @@ async function manualCheck(reason) {
   sendUpdate({ state: 'manual', version: j.tag_name.replace(/^v/, ''), url: RELEASES, reason });
   return true;
 }
+let updateCheckStarted = 0;
 function checkUpdate() {
-  if (updateCheck) return updateCheck;
+  // En kontroll som hängt sig i över 2 minuter får inte blockera alla framtida kontroller.
+  if (updateCheck && Date.now() - updateCheckStarted < 120000) return updateCheck;
+  updateCheck = null;
+  updateCheckStarted = Date.now();
   if (['ready', 'downloading', 'installing'].includes(updateState.state)) return Promise.resolve(updateState);
   sendUpdate({ state: 'checking' });
   updateCheck = performUpdateCheck().catch(() => sendUpdate({ state: 'error' })).then(() => {
@@ -310,6 +382,7 @@ ipcMain.on('stream:active', (e, on) => {
 });
 
 app.whenReady().then(() => {
+  hostLog('Start', app.getVersion());
   loadCfg();
   createWindow();
   createTray();

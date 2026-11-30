@@ -45,6 +45,7 @@
     },
     "nsis": {
       "oneClick": true,
+      "include": "build/installer.nsh",
       "artifactName": "RemoteMaster-Setup-${version}.${ext}"
     },
     "portable": {
