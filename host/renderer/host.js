@@ -331,6 +331,41 @@
       const live = () => current() && pc.connectionState === 'connected';
       v.addEventListener('ended', () => { if (current()) endSession(); });
       s.connectTimer = setTimeout(() => { if (current()) endSession(); }, 30000);
+
+      // Starta om skärmfångsten (t.ex. när ett helskärmsspel minimeras och bilden fryser).
+      s.lastRecapture = 0;
+      s.recapture = async () => {
+        if (!current() || Date.now() - s.lastRecapture < 5000) return false;
+        s.lastRecapture = Date.now();
+        let fresh;
+        try { fresh = await capture(); } catch (e) { console.warn('recapture', e); return false; }
+        if (!current()) { fresh.getTracks().forEach((t) => t.stop()); return false; }
+        const nv = fresh.getVideoTracks()[0], na = fresh.getAudioTracks()[0];
+        nv.contentHint = 'motion';
+        nv.addEventListener('ended', () => { if (current() && s.stream === fresh) endSession(); });
+        for (const sender of pc.getSenders()) {
+          if (sender.track?.kind === 'video') await sender.replaceTrack(nv).catch(() => {});
+          else if (sender.track?.kind === 'audio' && na) await sender.replaceTrack(na).catch(() => {});
+        }
+        const old = s.stream;
+        s.stream = fresh;
+        old.getTracks().forEach((t) => t.stop());
+        await setBitrate();
+        return true;
+      };
+      // Vakthund: kodaren får alltid nya bildrutor (även när skärmen står still),
+      // så står räknaren still i 3 sekunder har fångsten fryst.
+      let lastFrames = -1, stalled = 0;
+      s.watchdog = setInterval(async () => {
+        if (!live()) { stalled = 0; return; }
+        let frames = -1;
+        try {
+          (await pc.getStats()).forEach((r) => { if (r.type === 'outbound-rtp' && r.kind === 'video') frames = r.framesEncoded ?? -1; });
+        } catch { return; }
+        if (frames >= 0 && frames === lastFrames) stalled++; else stalled = 0;
+        lastFrames = frames;
+        if (stalled >= 3) { stalled = 0; s.recapture(); }
+      }, 1000);
       heartbeat();
       renderSession();
 
@@ -361,6 +396,13 @@
                 if (live()) sendControl(channel, ['launch', a, ok]);
                 s.launching = false;
               });
+              return;
+            }
+            if (type === 'panic') {
+              motionEpoch = null;
+              host.input(raw); // släpper alla tangenter, modifierare och musknappar
+              s.lastRecapture = 0;
+              s.recapture().then((ok) => { if (live()) sendControl(channel, ['panic', ok]); });
               return;
             }
             if (type === 'update-check') {
@@ -448,6 +490,7 @@
     sess = null;
     clearTimeout(s.connectTimer);
     clearTimeout(s.disconnectTimer);
+    clearInterval(s.watchdog);
     watchGame(s);
     host.streaming(false);
     s.stream.getTracks().forEach((t) => t.stop());

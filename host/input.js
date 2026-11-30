@@ -66,6 +66,16 @@ function releaseAll() {
   for (const c of [...downKeys]) key(c, false);
   for (const b of [...downButtons]) button(b, false);
 }
+// Panik: släpp ALLT, även modifierare och knappar vi inte vet om är nedtryckta.
+// Fixar "fastnade" Shift/Ctrl/Alt/Win som annars får datorn att flippa ur.
+const MODIFIERS = ['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'];
+function panic() {
+  releaseAll();
+  for (const code of MODIFIERS) { const k = KEYMAP[code]; keyEvent(k[0], !!k[1], true); }
+  for (const [, up, data] of BTN) mouse(up, 0, 0, data);
+  downKeys.clear();
+  downButtons.clear();
+}
 function absolute(nx, ny) {
   const a = load();
   if (!a) return DRY && console.log('[input] abs', nx, ny);
@@ -91,7 +101,8 @@ function handle(raw) {
       break;
     case 'k': if (typeof m[1] === 'string') key(m[1], !!m[2]); break;
     case 'r': releaseAll(); break;
+    case 'panic': panic(); break;
   }
 }
 
-module.exports = { handle, releaseAll };
+module.exports = { handle, releaseAll, panic };

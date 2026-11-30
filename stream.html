@@ -66,6 +66,7 @@
   <div class="toolbar">
     <button class="pill" id="controlBtn" type="button" hidden>Ta kontroll</button>
     <button class="pill" id="deskFallback" type="button" hidden>Använd skrivbordsläge</button>
+    <button class="pill" id="panicBtn" type="button" hidden title="Ctrl+Alt+R" style="color: var(--accent)">Fastnat? Återställ</button>
     <button class="pill" id="pill" title="Meny" aria-label="Meny och statistik" type="button" aria-expanded="false" aria-controls="panel">
       <span>Meny</span><span><span class="dot" id="dot"></span><span id="rtt">– ms</span></span><span id="fps">– fps</span><span id="mbps" style="color: var(--muted)">– Mbit/s</span>
     </button>
@@ -544,7 +545,35 @@
     while (Math.abs(hwheelAcc) >= step) { const s = Math.sign(hwheelAcc); send(['w', 0, 120 * s]); hwheelAcc -= s * step; }
   }, { passive: false });
 
+  // Panik: släpp allt på båda sidor, starta om bilden och ge tillbaka kontrollen.
+  function panic() {
+    if (!ready) return;
+    clearTimeout(lockTimer);
+    lockPending = false;
+    controlling = false;
+    resumeOnClick = false;
+    heldKeys.clear();
+    heldButtons.clear();
+    rightClickHeld = false;
+    ax = ay = wheelAcc = hwheelAcc = 0;
+    absPending = null;
+    motionSeq = motionX = motionY = 0;
+    if (locked()) document.exitPointerLock();
+    send(['panic']);
+    hostGame = false;
+    paintMouseLayout();
+    if (hostControls) send(['ctx', S.mouse === 'auto']); // be värden skicka aktuellt spelläge igen
+    togglePanel(false);
+    gate('Återställt', 'Alla tangenter och musknappar är släppta på datorn och bilden startas om. Klicka för att ta kontroll igen.', 'Ta kontroll');
+    paintControl();
+  }
+
   document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.altKey && e.code === 'KeyR') {
+      e.preventDefault();
+      if (!e.repeat) panic();
+      return;
+    }
     if (e.ctrlKey && e.altKey && e.code === 'KeyM') {
       e.preventDefault();
       if (!e.repeat) togglePanel();
@@ -592,6 +621,7 @@
     $('controlStatus').textContent = lockFailed ? 'Webbläsaren kunde inte låsa musen.' : 'Spel aktivt. Klicka i bilden för att låsa musen.';
     $('controlStatus').hidden = !ready || (!lockFailed && !resumeOnClick);
     $('startMenuBtn').disabled = $('escBtn').disabled = !ready;
+    $('panicBtn').hidden = !ready || !$('gate').hidden;
     document.body.classList.toggle('locked', locked());
   }
   function pauseControl() {
@@ -612,12 +642,13 @@
   document.addEventListener('pointerlockchange', () => {
     clearTimeout(lockTimer);
     lockPending = false;
-    if (!locked() || !controlling || !gameMode()) pauseControl();
-    else {
+    if (locked() && controlling && gameMode()) {
       motionSeq = motionX = motionY = 0;
       if (cumulativeMotion) send(['p', ++motionEpoch]);
       paintControl();
-    }
+    } else if (!locked() && controlling && !gameMode()) {
+      paintControl(); // skrivbordsläget behöver inget muslås: fortsätt styra
+    } else pauseControl();
   });
   window.addEventListener('blur', pauseControl);
   document.addEventListener('visibilitychange', () => { if (document.hidden) pauseControl(); });
@@ -701,6 +732,7 @@
   }
   $('startMenuBtn').addEventListener('click', () => tapKey('MetaLeft'));
   $('escBtn').addEventListener('click', () => tapKey('Escape'));
+  $('panicBtn').addEventListener('click', panic);
   $('endBtn').addEventListener('click', () => {
     if (pendingUpdate) savePendingUpdate(null);
     setRetry(0);
@@ -758,11 +790,21 @@
     if (!Array.isArray(packet)) return;
     const [type, value, extra] = packet;
     if (type === 'ctx' && ready && S.mouse === 'auto' && typeof value === 'boolean' && value !== hostGame) {
-      const resume = controlling && value;
-      pauseControl();
+      // Byte mellan spel och skrivbord (t.ex. när spelet minimeras).
+      const wasControlling = controlling;
+      if (controlling) resetInput(); // släpp t.ex. W så ingen tangent fastnar
       hostGame = value;
-      resumeOnClick = resume;
       paintMouseLayout();
+      if (value) {
+        // Skrivbord → spel: musen måste låsas, och det kräver ett klick.
+        controlling = false;
+        resumeOnClick = wasControlling;
+      } else {
+        // Spel → skrivbord: behåll kontrollen direkt, bara släpp muslåset.
+        controlling = wasControlling;
+        resumeOnClick = false;
+        if (locked()) document.exitPointerLock();
+      }
       paintControl();
     } else if (type === 'launch' && value === launching) {
       finishLaunch(value, extra === true);
