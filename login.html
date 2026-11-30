@@ -71,7 +71,8 @@
         } catch {}
         return location.replace('/app');
       }
-      err.textContent = r.status === 401 ? 'Fel användarnamn eller lösenord.' : 'Något gick fel på servern.';
+      err.textContent = r.status === 401 ? 'Fel användarnamn eller lösenord.'
+        : r.status === 429 ? 'För många försök. Vänta 15 minuter.' : 'Något gick fel på servern.';
     } catch { err.textContent = 'Ingen anslutning.'; }
     go.disabled = false; go.textContent = 'Logga in';
     f.pass.select();

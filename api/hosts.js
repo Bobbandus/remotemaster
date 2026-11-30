@@ -2,7 +2,7 @@
 //   POST  (värdapp, Bearer)  { hostId, name, version }  -> registrerar/pulsslag
 //   GET   (webb eller värd)                             -> lista med online-status
 //   DELETE ?hostId=                                     -> ta bort
-import { readSession } from './_session.js';
+import { readSession, makeHostToken } from './_session.js';
 import { hset, hgetall, hdel, storeReady } from './_store.js';
 
 const ID = /^[0-9a-f]{32}$/;
@@ -26,6 +26,10 @@ export default async function handler(req, res) {
     await hset(key, hostId, JSON.stringify({
       name: String(name || 'Dator').slice(0, 40), version: String(version || '').slice(0, 20), busy: !!busy, seen: Date.now()
     }));
+    // Förnya värdens token i god tid, så den aldrig går ut medan du sitter någon annanstans.
+    if (s.kind === 'host' && s.exp - Date.now() / 1000 < 30 * 24 * 3600) {
+      return res.status(200).json({ ok: true, token: makeHostToken({ user: s.user, role: s.role }) });
+    }
     return res.status(200).json({ ok: true });
   }
   if (req.method === 'GET') {

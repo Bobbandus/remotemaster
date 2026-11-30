@@ -59,6 +59,6 @@ export function readSession(req) {
   try {
     const s = JSON.parse(Buffer.from(payload, 'base64url').toString());
     if (!s.exp || s.exp < Date.now() / 1000) return null;
-    return { user: s.u, role: s.r, kind: s.k || 'web' };
+    return { user: s.u, role: s.r, kind: s.k || 'web', exp: s.exp };
   } catch { return null; }
 }

@@ -51,6 +51,21 @@ export async function push(key, val, ttlSec) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Räknare med utgångstid (används för att spärra gissning av lösenord).
+export async function getCount(key) {
+  if (redis) return Number(await call('', ['GET', key])) || 0;
+  const c = (mem.counts || (mem.counts = new Map())).get(key);
+  return c && c.exp > Date.now() ? c.n : 0;
+}
+export async function bump(key, ttlSec) {
+  // SET … NX skapar räknaren med utgångstid första gången; INCR behåller utgångstiden.
+  if (redis) { await call('/pipeline', [['SET', key, '0', 'EX', String(ttlSec), 'NX'], ['INCR', key]]); return; }
+  const m = mem.counts || (mem.counts = new Map());
+  const c = m.get(key);
+  if (c && c.exp > Date.now()) c.n++;
+  else m.set(key, { n: 1, exp: Date.now() + ttlSec * 1000 });
+}
+
 // Hashar (används för kontots datorlista).
 export async function hset(key, field, val) {
   if (redis) return call('', ['HSET', key, field, val]);

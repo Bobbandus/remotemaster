@@ -60,7 +60,7 @@
     await fetch('/api/hosts?hostId=' + encodeURIComponent(hostId), { method: 'DELETE' });
   }
   async function iceServers() {
-    try { return (await (await fetch('/api/turn', { cache: 'no-store' })).json()).iceServers; }
+    try { return (await (await fetch('/api/turn', { cache: 'no-store', signal: AbortSignal.timeout(8000) })).json()).iceServers; }
     catch { return [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }]; }
   }
   async function logout() {

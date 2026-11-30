@@ -80,7 +80,7 @@
   async function iceServers() {
     if (cfg.mode !== 'account') return STUN;
     try {
-      const r = await fetch(`${SERVER}/api/turn`, { headers: authHeaders(), cache: 'no-store' });
+      const r = await fetch(`${SERVER}/api/turn`, { headers: authHeaders(), cache: 'no-store', signal: AbortSignal.timeout(8000) });
       return (await r.json()).iceServers || STUN;
     } catch { return STUN; }
   }
@@ -120,6 +120,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user, pass, client: 'host' })
       });
       if (r.status === 401) throw new Error('Fel användarnamn eller lösenord.');
+      if (r.status === 429) throw new Error('För många försök. Vänta 15 minuter.');
       if (!r.ok) throw new Error('Servern svarade ' + r.status);
       const j = await r.json();
       $('lGo').textContent = 'Förbereder krypteringen…';
@@ -170,6 +171,12 @@
         $('lErr').textContent = 'Inloggningen har gått ut. Logga in igen.';
         showView();
         return;
+      }
+      // Servern skickar en ny token när den gamla närmar sig utgång.
+      const j = await r.json().catch(() => ({}));
+      if (typeof j.token === 'string' && cfg.account) {
+        const next = await host.login({ user: cfg.account.user, token: j.token, key: cfg.account.key });
+        if (next) cfg = next;
       }
     } catch {}
     if (hbRequest !== req || cfg.account?.token !== token) return;
