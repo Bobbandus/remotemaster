@@ -29,9 +29,10 @@
     $('checkUpdateBtn').disabled = ['checking', 'downloading', 'ready', 'installing'].includes(s.state);
     $('settingsUpdate').textContent = {
       checking: 'Söker efter uppdateringar…',
-      downloading: `Laddar ner version ${s.version}…`,
-      ready: `Version ${s.version} är redo att installeras.`,
+      downloading: `Laddar ner version ${s.version}…` + (Number.isFinite(s.percent) ? ` ${s.percent} %` : '') +
+        (Number.isFinite(s.total) ? ` av ${(s.total / 1048576).toFixed(1)} MB` : ''),
       installing: 'Installerar och startar om…',
+      ready: `Version ${s.version} installeras automatiskt när ingen är ansluten.`,
       manual: `Version ${s.version} finns att ladda ner.`,
       error: 'Kunde inte söka efter uppdateringar. Försök igen.'
     }[s.state] ?? `Installerad version ${cfg.version}.`;

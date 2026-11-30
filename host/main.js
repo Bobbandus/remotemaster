@@ -153,10 +153,17 @@ function startUpdater() {
   } else {
     try {
       const { autoUpdater } = require('electron-updater');
+      autoUpdater.logger = updaterLog;
       autoUpdater.autoDownload = true;
       autoUpdater.autoInstallOnAppQuit = true;
       autoUpdater.on('update-available', (i) => sendUpdate({ state: 'downloading', version: i.version }));
-      autoUpdater.on('update-downloaded', (i) => sendUpdate({ state: 'ready', version: i.version }));
+      autoUpdater.on('download-progress', (p) => {
+        if (updateState.state === 'downloading') sendUpdate({ ...updateState, percent: Math.round(p.percent), total: p.total });
+      });
+      autoUpdater.on('update-downloaded', (i) => {
+        sendUpdate({ state: 'ready', version: i.version });
+        scheduleIdleInstall();
+      });
       const fallback = async () => {
         try { if (await manualCheck('broken')) return; } catch {}
         sendUpdate({ state: 'error' });
@@ -175,7 +182,46 @@ function startUpdater() {
     }
   }
   checkUpdate();
-  setInterval(checkUpdate, 6 * 3600e3);
+  setInterval(checkUpdate, 30 * 60e3); // var 30:e minut, så nya versioner kommer fram under dagen
+}
+
+// Logg för uppdateringar (visar t.ex. hur mycket som faktiskt laddades ner med blockmap).
+const updaterLogPath = () => path.join(app.getPath('userData'), 'updater.log');
+function writeUpdaterLog(level, args) {
+  try {
+    const line = `${new Date().toISOString()} ${level} ${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}\n`;
+    const p = updaterLogPath();
+    if (fs.existsSync(p) && fs.statSync(p).size > 512 * 1024) fs.renameSync(p, p + '.old');
+    fs.appendFileSync(p, line);
+  } catch {}
+}
+const updaterLog = {
+  info: (...a) => writeUpdaterLog('INFO', a), warn: (...a) => writeUpdaterLog('WARN', a),
+  error: (...a) => writeUpdaterLog('ERROR', a), debug: () => {}
+};
+
+// En nedladdad uppdatering installeras av sig själv när ingen är ansluten,
+// så en ny version når datorn även när du sitter någon annanstans.
+let idleInstallTimer = null;
+function scheduleIdleInstall() {
+  clearTimeout(idleInstallTimer);
+  if (updateState.state !== 'ready' || !installDownloadedUpdate) return;
+  idleInstallTimer = setTimeout(() => {
+    if (blocker != null || updateState.state !== 'ready') return; // någon är ansluten: vänta
+    updaterLog.info('Installerar', updateState.version, 'automatiskt (ingen ansluten)');
+    runInstall(updateState.version);
+  }, 60e3);
+}
+function runInstall(version) {
+  sendUpdate({ state: 'installing', version });
+  setTimeout(() => {
+    quitting = true;
+    input.releaseAll();
+    try { installDownloadedUpdate(); } catch {
+      quitting = false;
+      sendUpdate({ state: 'ready', version });
+    }
+  }, 750);
 }
 
 // ---- IPC ----
@@ -188,15 +234,7 @@ ipcMain.handle('update:check', (e, remote) => {
 ipcMain.handle('update:install', (e, version, remote) => {
   if (!isHostRenderer(e) || (remote && blocker == null) || !installDownloadedUpdate ||
       updateState.state !== 'ready' || version !== updateState.version) return false;
-  sendUpdate({ state: 'installing', version });
-  setTimeout(() => {
-    quitting = true;
-    input.releaseAll();
-    try { installDownloadedUpdate(); } catch {
-      quitting = false;
-      sendUpdate({ state: 'ready', version });
-    }
-  }, 750);
+  runInstall(version);
   return true;
 });
 ipcMain.handle('cfg:set', (_e, patch) => {
@@ -260,6 +298,7 @@ function setStreaming(on) {
     input.releaseAll();
     if (blocker != null) powerSaveBlocker.stop(blocker);
     blocker = null;
+    scheduleIdleInstall(); // väntande uppdatering installeras när sessionen är slut
   }
   if (tray) tray.setToolTip(on ? 'RemoteMaster · ansluten' : 'RemoteMaster');
 }

@@ -250,6 +250,22 @@
     paintControl();
   }
 
+  // Automatisk återanslutning: tappar en igång-session kontakten (t.ex. för att värden
+  // startar om efter en uppdatering) försöker sidan igen i upp till 3 minuter.
+  const retryKey = 'rm.retry.' + hostId;
+  let retryUntil = (() => { try { const v = +sessionStorage.getItem(retryKey); return v > Date.now() ? v : 0; } catch { return 0; } })();
+  let autoRetrying = false, retryTimer;
+  function setRetry(v) {
+    retryUntil = v;
+    try { if (v) sessionStorage.setItem(retryKey, String(v)); else sessionStorage.removeItem(retryKey); } catch {}
+  }
+  function stopAutoRetry() {
+    clearTimeout(retryTimer);
+    autoRetrying = false;
+    setRetry(0);
+    gate('Slutade försöka', 'Anslut igen när datorn är igång.', 'Försök igen', true);
+  }
+
   function connectionFailed(title, text) {
     if (stopped) return;
     if (pendingUpdate && Date.now() < pendingUpdate.until) {
@@ -259,6 +275,17 @@
       return;
     }
     if (pendingUpdate) savePendingUpdate(null);
+    if (wasReady && !retryUntil) setRetry(Date.now() + 180000);
+    if (retryUntil && Date.now() < retryUntil) {
+      closeConnection();
+      autoRetrying = true;
+      const left = Math.ceil((retryUntil - Date.now()) / 1000);
+      gate('Återansluter till ' + (dev?.hostName || 'datorn'),
+        `Datorn startar troligen om, t.ex. efter en uppdatering. Försöker igen automatiskt (${left} s kvar).`, 'Sluta försöka');
+      retryTimer = setTimeout(() => location.reload(), 4000);
+      return;
+    }
+    if (retryUntil) setRetry(0);
     closeConnection();
     gate(title, text, 'Försök igen', true);
   }
@@ -279,7 +306,9 @@
       clearTimeout(connectTimer);
       const updated = pendingUpdate && installedVersion(hostVersion, pendingUpdate.version);
       if (updated) savePendingUpdate(null);
-      const title = updated ? 'Värdappen är uppdaterad' : wasReady ? 'Återansluten' : 'Ansluten';
+      const recovered = !!retryUntil;
+      setRetry(0);
+      const title = updated ? 'Värdappen är uppdaterad' : (wasReady || recovered) ? 'Återansluten' : 'Ansluten';
       gate(title, updated ? 'Version ' + hostVersion + ' är ansluten.' : 'Klicka för att börja styra.', 'Ta kontroll');
       wasReady = true;
     } else {
@@ -338,7 +367,7 @@
       const sealed = await RMCrypto.seal(k, { t: 'offer', sid, sdp: pc.localDescription.sdp, from: RM.browserName() }, hostInbox);
       await RM.post(hostInbox, JSON.stringify({ d: dev.deviceId, c: sealed }));
 
-      const hit = await RM.waitFor([myInbox], pendingUpdate ? 12000 : 30000);
+      const hit = await RM.waitFor([myInbox], pendingUpdate || retryUntil ? 12000 : 30000);
       if (stopped) return;
       if (!hit) return connectionFailed('Datorn svarar inte', 'Är RemoteMaster igång på datorn och uppkopplad?');
       const m = await RMCrypto.open(k, hit.msg, myInbox);
@@ -613,7 +642,11 @@
     paintControl();
   }
 
-  $('gBtn').addEventListener('click', () => { if (retry) location.reload(); else startControl(); });
+  $('gBtn').addEventListener('click', () => {
+    if (autoRetrying) stopAutoRetry();
+    else if (retry) location.reload();
+    else startControl();
+  });
   $('controlBtn').addEventListener('click', () => { if (controlling) pauseControl(); else startControl(); });
   $('deskFallback').addEventListener('click', () => { $('segMouse').querySelector('[data-v="desk"]').click(); startControl(); });
   video.addEventListener('click', () => { if (resumeOnClick) startControl(); });
@@ -670,10 +703,11 @@
   $('escBtn').addEventListener('click', () => tapKey('Escape'));
   $('endBtn').addEventListener('click', () => {
     if (pendingUpdate) savePendingUpdate(null);
+    setRetry(0);
     closeConnection();
     location.href = '/app';
   });
-  $('backToDevices').addEventListener('click', () => { if (pendingUpdate) savePendingUpdate(null); });
+  $('backToDevices').addEventListener('click', () => { if (pendingUpdate) savePendingUpdate(null); setRetry(0); });
 
   // ---- Värddatorn ----
   const launchNames = new Map([['roblox', 'Roblox'], ['prism', 'Prism Launcher'], ['steam', 'Steam']]);
