@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('host', {
   screenSource: () => ipcRenderer.invoke('screen:source'),
   gameForeground: () => ipcRenderer.invoke('game:foreground'),
   launchGame: (id) => ipcRenderer.invoke('game:launch', id),
+  hungApps: () => ipcRenderer.invoke('apps:hung'),
+  killApp: (pid) => ipcRenderer.invoke('apps:kill', pid),
   input: (raw) => ipcRenderer.send('input', raw),
   streaming: (on) => ipcRenderer.send('stream:active', !!on),
   getUpdate: () => ipcRenderer.invoke('update:get'),

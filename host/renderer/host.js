@@ -370,6 +370,16 @@
         lastFrames = frames;
         if (stalled >= 3) { stalled = 0; s.recapture(); }
       }, 1000);
+
+      // Program som svarar inte (t.ex. ett hängt FL Studio): berätta för webbläsaren så
+      // man kan avsluta det på distans. Aktivitetshanteraren går inte att styra (kör som admin).
+      let lastHung = '[]';
+      s.hungTimer = setInterval(async () => {
+        if (!live()) return;
+        const list = await withTimeout(host.hungApps().catch(() => []), 1500, []);
+        const json = JSON.stringify(list);
+        if (json !== lastHung) { lastHung = json; sendControl(s.control, ['hung', list]); }
+      }, 2000);
       heartbeat();
       renderSession();
 
@@ -400,6 +410,11 @@
                 if (live()) sendControl(channel, ['launch', a, ok]);
                 s.launching = false;
               });
+              return;
+            }
+            if (type === 'kill') {
+              if (!Number.isInteger(a)) return;
+              host.killApp(a).catch(() => false).then((ok) => { if (live()) sendControl(channel, ['kill', a, ok]); });
               return;
             }
             if (type === 'panic') {
@@ -495,6 +510,7 @@
     clearTimeout(s.connectTimer);
     clearTimeout(s.disconnectTimer);
     clearInterval(s.watchdog);
+    clearInterval(s.hungTimer);
     watchGame(s);
     host.streaming(false);
     s.stream.getTracks().forEach((t) => t.stop());

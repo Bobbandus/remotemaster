@@ -360,6 +360,17 @@ ipcMain.handle('game:foreground', (e) => {
   if (blocker == null || !isHostRenderer(e)) return false;
   try { return windowsApps.foregroundIsGame(); } catch { return false; }
 });
+ipcMain.handle('apps:hung', (e) => {
+  if (blocker == null || !isHostRenderer(e)) return [];
+  try { return windowsApps.hungApps(); } catch { return []; }
+});
+ipcMain.handle('apps:kill', (e, pid) => {
+  if (blocker == null || !isHostRenderer(e)) return false;
+  let ok = false;
+  try { ok = windowsApps.killHung(pid); } catch {}
+  hostLog('Avsluta hängt program pid', pid, ok ? 'OK' : 'NEJ');
+  return ok;
+});
 ipcMain.handle('game:launch', async (e, id) => {
   if (blocker == null || !isHostRenderer(e)) return false;
   try { return await windowsApps.launchGame(id); } catch { return false; }

@@ -57,6 +57,15 @@
   .details .row { margin-top: 8px; flex-wrap: wrap; }
   .details .btn { min-width: 72px; padding: 0 8px; }
   .details p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+  .hungbar {
+    width: min(420px, calc(100vw - 28px)); padding: 14px 16px; border-radius: 12px; background: var(--accent); color: #0C0C0E;
+    display: flex; flex-direction: column; gap: 10px; font-size: 14px;
+  }
+  .hungbar[hidden] { display: none; }
+  .hungbar b { font-size: 15px; }
+  .hungbar .row button { flex: 1; height: 38px; border-radius: 8px; border: 0; font: inherit; font-weight: 700; cursor: pointer; }
+  .hungbar .kill { background: #0C0C0E; color: #F2F2F4; }
+  .hungbar .ign { background: rgba(12,12,14,.15); color: #0C0C0E; }
 </style>
 </head>
 <body>
@@ -72,6 +81,14 @@
     </button>
   </div>
   <p class="control-status" id="controlStatus" role="status" hidden></p>
+  <div class="hungbar" id="hungBar" role="alert" hidden>
+    <b id="hungTitle"></b>
+    <span id="hungText">Allt du skickar fastnar i programmet. Tryck Esc för att släppa musen och avsluta det härifrån.</span>
+    <div class="row">
+      <button class="kill" id="hungKill" type="button">Avsluta programmet</button>
+      <button class="ign" id="hungIgnore" type="button">Vänta</button>
+    </div>
+  </div>
   <div class="panel" id="panel" hidden>
     <h2 id="hostName">Ansluter…</h2>
     <div class="stats">
@@ -136,6 +153,7 @@
     <div class="row">
       <button class="btn" id="startMenuBtn" type="button" disabled>Öppna Start</button>
       <button class="btn" id="escBtn" type="button" disabled>Skicka Esc</button>
+      <button class="btn" id="desktopBtn" type="button" disabled>Visa skrivbordet</button>
     </div>
     <div class="row">
       <button class="btn" id="fsBtn" type="button">Helskärm</button>
@@ -620,7 +638,7 @@
     $('deskFallback').hidden = !ready || !lockFailed;
     $('controlStatus').textContent = lockFailed ? 'Webbläsaren kunde inte låsa musen.' : 'Spel aktivt. Klicka i bilden för att låsa musen.';
     $('controlStatus').hidden = !ready || (!lockFailed && !resumeOnClick);
-    $('startMenuBtn').disabled = $('escBtn').disabled = !ready;
+    $('startMenuBtn').disabled = $('escBtn').disabled = $('desktopBtn').disabled = !ready;
     $('panicBtn').hidden = !ready || !$('gate').hidden;
     document.body.classList.toggle('locked', locked());
   }
@@ -749,6 +767,36 @@
   $('startMenuBtn').addEventListener('click', () => tapKey('MetaLeft'));
   $('escBtn').addEventListener('click', () => tapKey('Escape'));
   $('panicBtn').addEventListener('click', panic);
+  // Win+D fungerar även när ett program i förgrunden har hängt sig.
+  $('desktopBtn').addEventListener('click', () => {
+    if (!ready) return;
+    send(['k', 'MetaLeft', 1]); send(['k', 'KeyD', 1]); send(['k', 'KeyD', 0]); send(['k', 'MetaLeft', 0]);
+  });
+
+  // ---- Program som svarar inte på värden ----
+  let hungList = [], hungIgnored = new Set(), killing = null;
+  // "Triangel.flp - FL Studio 2025" -> "FL Studio 2025", annars exe-namnet.
+  const appName = (a) => (a.title.includes(' - ') ? a.title.split(' - ').pop().trim() : '') || a.exe.replace(/\.exe$/i, '');
+  function paintHung() {
+    const a = hungList.find((x) => !hungIgnored.has(x.pid));
+    $('hungBar').hidden = !ready || !a;
+    if (!a) return;
+    $('hungTitle').textContent = `${appName(a)} svarar inte`;
+    $('hungText').textContent = killing === a.pid ? 'Avslutar…'
+      : `${a.title ? '"' + a.title + '" – ' : ''}allt du skickar fastnar i programmet. Tryck Esc för att släppa musen och avsluta det härifrån.`;
+    $('hungKill').disabled = killing === a.pid;
+    $('hungKill').dataset.pid = a.pid;
+  }
+  $('hungKill').addEventListener('click', () => {
+    const pid = +$('hungKill').dataset.pid;
+    if (!pid || !send(['kill', pid])) return;
+    killing = pid;
+    paintHung();
+  });
+  $('hungIgnore').addEventListener('click', () => {
+    hungList.forEach((a) => hungIgnored.add(a.pid));
+    paintHung();
+  });
   $('endBtn').addEventListener('click', () => {
     if (pendingUpdate) savePendingUpdate(null);
     setRetry(0);
@@ -822,6 +870,18 @@
         if (locked()) document.exitPointerLock();
       }
       paintControl();
+    } else if (type === 'hung' && Array.isArray(value)) {
+      hungList = value.filter((a) => a && Number.isInteger(a.pid) && typeof a.exe === 'string')
+        .map((a) => ({ pid: a.pid, exe: a.exe.slice(0, 60), title: String(a.title || '').slice(0, 80) }));
+      // Ignorera bara så länge programmet fortsätter hänga; hänger det igen visas rutan igen.
+      hungIgnored = new Set([...hungIgnored].filter((p) => hungList.some((a) => a.pid === p)));
+      if (killing && !hungList.some((a) => a.pid === killing)) killing = null;
+      paintHung();
+    } else if (type === 'kill' && value === killing) {
+      if (extra !== true) {
+        killing = null;
+        $('hungText').textContent = 'Kunde inte avsluta programmet. Det kan köras som administratör.';
+      }
     } else if (type === 'launch' && value === launching) {
       finishLaunch(value, extra === true);
     } else if (type === 'update' && ['idle', 'checking', 'downloading', 'ready', 'installing', 'manual', 'error'].includes(value)) {
